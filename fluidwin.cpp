@@ -938,16 +938,18 @@ static const std::unordered_set<std::wstring>& giochiNoti() {
     return el;
 }
 
+// nome dell'eseguibile del processo, in minuscolo (solo il file, come szExeFile). Si chiede al processo stesso: prima
+// si fotografavano tutti i processi del sistema (CreateToolhelp32Snapshot) per trovarne uno, 5-9 ms a ogni finestra
+// nata (misurato, audit 1.5.0 P-01). PROCESS_QUERY_LIMITED_INFORMATION basta anche per i processi elevati
 static std::wstring nomeProcesso(DWORD pid) {
     static DWORD ultimo = 0; static std::wstring nome;
     if (pid == ultimo) return nome;
     ultimo = pid; nome.clear();
-    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (s == INVALID_HANDLE_VALUE) return nome;
-    PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
-    for (BOOL ok = Process32FirstW(s, &pe); ok; ok = Process32NextW(s, &pe))
-        if (pe.th32ProcessID == pid) { nome = minuscolo(pe.szExeFile); break; }
-    CloseHandle(s);
+    if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t b[MAX_PATH]; DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameW(p, 0, b, &n)) { const wchar_t* f = wcsrchr(b, L'\\'); nome = minuscolo(f ? f + 1 : b); }
+        CloseHandle(p);
+    }
     return nome;
 }
 
