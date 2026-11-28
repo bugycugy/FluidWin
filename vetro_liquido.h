@@ -53,13 +53,13 @@ struct Scena {
     Ottica ottica{};
 };
 
-// Costanti allineate a 16 byte (12 x float4 = 192 byte) per il Pixel Shader HLSL.
+// Costanti allineate a 16 byte (14 x float4 = 224 byte) per il Pixel Shader HLSL.
 struct alignas(16) CostantiGpu {
-    float risW, risH, dpi, modalita;           // modalita: 0 = singolo/unito, 1 = divisione continua a filamento/goccia
-    float dockCx, dockCy, dockHw, dockHh;      // centro e mezze dimensioni del dock
-    float bollaCx, bollaCy, bollaHw, bollaHh;  // centro e mezze dimensioni della bolla superiore (centro di controllo)
-    float topAx, topAy, topBx, topBy;          // segmento conico superiore (attaccato al fondo del Centro)
-    float botAx, botAy, botBx, botBy;          // segmento conico inferiore (attaccato al tetto del Dock)
+    float risW, risH, dpi, modalita;           // modalita: 0 = singolo/unito, 1 = divisione viscosa continua
+    float dockCx, dockCy, dockHw, dockHh;      // centro e mezze dimensioni base del dock
+    float bollaCx, bollaCy, bollaHw, bollaHh;  // centro e mezze dimensioni base della bolla superiore (centro di controllo)
+    float topAx, topAy, topBx, topBy;          // cuspide centrale superiore (sotto il Centro)
+    float botAx, botAy, botBx, botBy;          // cuspide centrale inferiore (sopra il Dock)
     float raggioDock, raggioBolla, topRa, topRb;
     float botRa, botRb, kTop, kBot;
     float kFilo, spessore, bezel, ior;
@@ -67,6 +67,8 @@ struct alignas(16) CostantiGpu {
     float tintaR, tintaG, tintaB, opacitaTinta;
     float luceBordo, sfocatura, haSfondo, soloShader;
     float bgOffX, bgOffY, bgW, bgH;            // mappatura dalla finestra vetro alla texture di sfondo catturata
+    float dirNx, dirNy, asseT, spanTop;        // direzione normale Dock->Centro, asse tangenziale e larghezza curva fondo Centro
+    float frecciaTop, spanBot, frecciaBot, pad0; // ampiezza viscosa dei lati del Centro e del tetto del Dock
 };
 
 namespace mat {
@@ -184,37 +186,33 @@ inline CostantiGpu calcolaFotogramma(const Scena& s) {
     const float nCentroTopF = nCentroBotF + hCentroF;
 
     const float visc = std::clamp(s.ottica.viscosita, 0.4f, 2.4f);
-    const float vNorm = visc / 1.60f;   // calibrato al pixel sul valore di riferimento 1.60 scelto dall'utente
+    const float vNorm = visc / 1.60f;   // calibrato sul valore di riferimento 1.60 scelto dall'utente
 
-    // Trazione elastica C^2-continua del tetto del dock (nessuno scalino a p = 0.75!)
-    const float ondaTrazione = liscio(0.10f, 0.55f, p) * (1.0f - piuLiscio(0.66f, 0.90f, p));
-    const float hDockAtt = std::max(4.0f, hDock + (3.2f * d * vNorm) * ondaTrazione);
+    // Direzione unitaria normale (dal Dock verso il Centro):
+    // lato 0 (basso)->(0,-1), lato 1 (alto)->(0,+1), lato 2 (sinistra)->(+1,0), lato 3 (destra)->(-1,0)
+    c.dirNx = vert ? segnoN : 0.0f;
+    c.dirNy = vert ? 0.0f   : segnoN;
 
+    // Il corpo base del dock resta solido; e' il suo tetto centrale (frecciaBot) ad alzarsi e poi stendersi orizzontalmente!
+    const float hDockAtt = std::max(4.0f, hDock);
     float dCx = 0, dCy = 0;
     daTN(tDockC, hDockAtt * 0.5f, dCx, dCy);
     c.dockCx = dCx; c.dockCy = dCy;
     c.dockHw = (vert ? hDockAtt : wDock) * 0.5f;
     c.dockHh = (vert ? wDock : hDockAtt) * 0.5f;
 
-    // Evoluzione continua C^2 dei 6 passaggi della bolla superiore B(p) (zero salti discreti!):
-    //  [0.00..0.20] Passaggio 2: si allunga verso l'alto restando larga quasi quanto il dock
-    //  [0.20..0.42] Passaggio 3: stringe i fianchi formando le spalle piegate, ancora immersa sotto
-    //  [0.42..0.75] Passaggio 4: sale aprendo il varco; il collo a clessidra si stira in un filo sottilissimo
-    //  [0.75..0.90] Passaggio 5: pinch-off naturale del filo! Due piccole puntine affusolate si separano e rientrano
-    //  [0.90..1.00] Passaggio 6: puntine riassorbite, due finestre separate alla distanza finale
-    const float kLarghezza = piuLiscio(0.16f, 0.52f, p);
+    const float kLarghezza = piuLiscio(0.16f, 0.50f, p);
     const float wBolla = mixf(wDock, wCentroF, kLarghezza);
-    const float tBolla = mixf(tDockC, tCentroF, piuLiscio(0.14f, 0.58f, p));
+    const float tBolla = mixf(tDockC, tCentroF, piuLiscio(0.14f, 0.56f, p));
 
-    // Quota superiore e inferiore della bolla: uniche curve lisce su tutto [0, 1]
-    const float kTop = 1.0f - std::pow(1.0f - p, 2.20f);
+    // Quota superiore e inferiore nominale della bolla (agli angoli esterni):
+    const float kTop = 1.0f - std::pow(1.0f - p, 2.15f);
     const float nTop = mixf(hDock, nCentroTopF, kTop);
 
-    const float staccoFinale = std::max(8.0f * d, nCentroBotF - hDock);
-    const float kEmersione = piuLiscio(0.16f, 0.43f, p);
-    // La bolla emerge formando la clessidra (~21 px a p=0.58), arriva a ~30 px allo stacco (p=0.75) e poi
-    // completa la salita fino allo stacco finale (es. 52 px) mentre le due gocce rientrano per tensione superficiale!
-    const float kVarco = 0.45f * liscio(0.36f, 0.68f, p) + 0.55f * piuLiscio(0.60f, 0.99f, p);
+    const float staccoFinale = std::max(10.0f * d, nCentroBotF - hDock);
+    const float kEmersione = piuLiscio(0.16f, 0.42f, p);
+    // Sale gradualmente: apre la clessidra (p=0.45..0.74), raggiunge ~78% dello stacco a p=0.75 e si adagia al 100% a p=0.98
+    const float kVarco = 0.68f * liscio(0.34f, 0.76f, p) + 0.32f * liscio(0.68f, 0.99f, p);
     const float nBot = hDock * kEmersione + staccoFinale * kVarco;
     const float hBolla = std::max(14.0f * d, nTop - nBot);
 
@@ -224,74 +222,140 @@ inline CostantiGpu calcolaFotogramma(const Scena& s) {
     c.bollaHw = (vert ? hBolla : wBolla) * 0.5f;
     c.bollaHh = (vert ? wBolla : hBolla) * 0.5f;
 
-    // Modello continuo unificato di filamento capillare & pinch-off (modalita = 1 su tutto p > 0):
-    // Due semiconi concavi opposti che formano la clessidra carnosa (p ~ 0.55), si stirano in un filo gelatinoso
-    // visibile (p ~ 0.72..0.748), diventano tangenti esattamente a p = 0.750 (indipendentemente dallo stacco!)
-    // e si separano lasciando due puntine affusolate proporzionate senza alcuno snap!
     c.modalita = 1.0f;
+    const float tAsse = mixf(tDockC, tBolla, liscio(0.22f, 0.58f, p));
+    c.asseT = tAsse;
 
-    const float kSpalle = (22.0f * d * vNorm) * liscio(0.03f, 0.20f, p) * (1.0f - piuLiscio(0.34f, 0.50f, p));
-    const float attivaCollo = liscio(0.28f, 0.40f, p);
+    // =========================================================================================================
+    // 1) DEFORMAZIONE VISCOSA CONTINUA DI TUTTI I LATI + STENDERSI ORIZZONTALE (Gli 8 passaggi del disegno):
+    //    Il bordo inferiore del Centro e il tetto del Dock non restano MAI dritti e rigidi mentre il Centro sale:
+    //    pendono/salgono fin dagli angoli esterni verso il centro, e dopo lo stacco (p = 0.75..0.96) l'onda della
+    //    goccia scende subito di quota STENDENDOSI ORIZZONTALMENTE lungo i due bordi fino a spianarsi!
+    // =========================================================================================================
+    const float mezzaWCentro = wBolla * 0.5f;
+    const float attivaVisc = liscio(0.22f, 0.36f, p);
+    const float uPre  = clamp01((p - 0.32f) / (0.75f - 0.32f));   // 0 inizio clessidra -> 1 allo stacco (75%)
+    const float uPostTop = clamp01((p - 0.75f) / 0.21f);          // 0 al 75% -> 1 al 96%
+    const float uPostBot = clamp01((p - 0.75f) / 0.19f);          // 0 al 75% -> 1 al 94%
 
-    // Assottigliamento progressivo dalla clessidra piena (p=0.36) al filo gelatinoso prima dello stacco (p=0.75):
-    // curva ritardata (esponente 1.45) cosi' a p=0.58 la clessidra e' ancora bella larga e sinuosa!
-    const float uStiro = clamp01((p - 0.36f) / (0.75f - 0.36f));
-    const float curvaBase  = std::pow(uStiro, 1.45f);
-    const float curvaPunta = std::pow(uStiro, 1.30f);
+    // Pancia viscosa sul fondo del Centro:
+    // - Prima del 75%: stringe la larghezza attiva dai fianchi verso il centro (da 100% a 72% della mezza larghezza)
+    // - Dopo il 75%: l'ampiezza verticale scende subito con continuita', mentre la larghezza RI-ESPANDE in orizzontale
+    //   dal 72% fino al 105% spalmando la goccia su tutta l'estremita' inferiore del Centro!
+    const float frecciaTopPre = mixf(19.0f * d * vNorm, 10.5f * d * vNorm, liscio(0.0f, 1.0f, uPre));
+    const float rilascioOndaTop = std::pow(1.0f - uPostTop, 1.65f);
+    c.frecciaTop = frecciaTopPre * attivaVisc * rilascioOndaTop;
+    const float spanTopPre = mixf(0.98f, 0.72f, liscio(0.0f, 1.0f, uPre));
+    c.spanTop    = std::max(16.0f * d, mezzaWCentro * mixf(spanTopPre, 1.04f, liscio(0.0f, 0.85f, uPostTop)));
 
-    // Rientro morbido C^2 (polinomio di 5° grado: derivata 1^ e 2^ nulle a p = 0.744!)
-    const float uRientroTop = piuLiscio(0.744f, 0.915f, p);
-    const float uRientroBot = piuLiscio(0.744f, 0.875f, p);
-    const float vivoTop = 1.0f - uRientroTop;
-    const float vivoBot = 1.0f - uRientroBot;
+    // Onda viscosa sul tetto del Dock:
+    // - Prima del 75%: converge verso il centro sotto la trazione del filo
+    // - Dopo il 75%: scende subito fin dal 75.5%-79% mentre si stende orizzontalmente lungo il tetto del dock!
+    const float frecciaBotPre = mixf(11.5f * d * vNorm, 8.0f * d * vNorm, liscio(0.0f, 1.0f, uPre));
+    const float rilascioOndaBot = std::pow(1.0f - uPostBot, 1.60f);
+    c.frecciaBot = frecciaBotPre * attivaVisc * rilascioOndaBot;
+    const float spanBotPre = mixf(0.92f, 0.58f, liscio(0.0f, 1.0f, uPre));
+    c.spanBot    = std::min(wDock * 0.48f, mezzaWCentro * mixf(spanBotPre, 1.25f, liscio(0.0f, 0.85f, uPostBot)));
 
-    const float varco = std::max(0.0f, nBot - hDockAtt);
-    // Identita' di tangenza universale a p = 0.750:
-    // (0.47 + 0.53)*varco - 2.95*d + (topRb + botRb = 3.05*d) = varco + 0.10*d -> distacco continuo al decimo di px!
-    const float sporgTop = std::max(0.0f, 0.47f * varco - 1.48f * d) * vivoTop;
-    const float sporgBot = std::max(0.0f, 0.53f * varco - 1.47f * d) * vivoBot;
+    // =========================================================================================================
+    // 2) COLLO -> FILO -> PUNTINE CHE CEDONO MASSA ALL'ONDA ORIZZONTALE (Continuita' C^1 attraverso p = 0.750):
+    // =========================================================================================================
+    const float kSpalle = (20.0f * d * vNorm) * liscio(0.03f, 0.20f, p) * (1.0f - piuLiscio(0.32f, 0.48f, p));
+    const float attivaCollo = liscio(0.26f, 0.38f, p);
 
-    const float tAsse = mixf(tDockC, tBolla, liscio(0.25f, 0.60f, p));
+    // Quote reali dei due bordi incurvati esattamente sull'asse centrale (xi = 0):
+    const float nBollaCentro = nBot - c.frecciaTop;
+    const float nDockCentro  = hDockAtt + c.frecciaBot;
+    const float varcoCentro  = std::max(0.0f, nBollaCentro - nDockCentro);
 
-    // Semicono superiore: goccia ben visibile ma raccolta e proporzionata sotto il bordo del Centro
-    const float nAncoraTop = nBot + 4.0f * d;
-    const float nPuntaTop  = nBot - sporgTop;
+    // Discesa immediata e progressiva fin dal 75.1% (nessuna stasi tra 76% e 79%, ne' scatto brusco):
+    const float uPuntaTop = clamp01((p - 0.747f) / 0.193f);   // 74.7% -> 94.0%
+    const float uPuntaBot = clamp01((p - 0.747f) / 0.173f);   // 74.7% -> 92.0%
+    auto rilascioVivo = [](float u) {
+        // Raccordo quadratico nei primi millesimi per continuita' C^1 a 0.750, poi discesa costante e morbida!
+        const float s = (u < 0.08f) ? (u * u / 0.16f) : (u - 0.04f);
+        return std::pow(std::max(0.0f, 1.0f - clamp01(s / 0.96f)), 1.55f);
+    };
+    const float vivoTop = rilascioVivo(uPuntaTop);
+    const float vivoBot = rilascioVivo(uPuntaBot);
+
+    // Tangenza esatta a p = 0.750:
+    const float sporgTop = std::max(0.0f, 0.49f * varcoCentro - 1.30f * d) * vivoTop;
+    const float sporgBot = std::max(0.0f, 0.51f * varcoCentro - 1.30f * d) * vivoBot;
+
+    const float restringiPre = std::pow(uPre, 1.30f);
+    const float baseTop = mixf(std::min(mezzaWCentro * 0.55f, 68.0f * d * vNorm), 5.8f * d * vNorm, restringiPre) * attivaCollo * vivoTop;
+    const float baseBot = mixf(std::min(hDockAtt * 0.36f, 20.0f * d),             4.6f * d * vNorm, restringiPre) * attivaCollo * vivoBot;
+
+    // Il raccordo concavo kTop / kBot si allarga leggermente mentre la puntina si fonde nell'onda orizzontale sottostante!
+    const float allargaKTop = mixf(1.0f, 1.85f, liscio(0.0f, 0.65f, uPuntaTop)) * (1.0f - liscio(0.60f, 1.0f, uPuntaTop));
+    const float allargaKBot = mixf(1.0f, 1.95f, liscio(0.0f, 0.65f, uPuntaBot)) * (1.0f - liscio(0.58f, 1.0f, uPuntaBot));
+
+    // Semicono superiore: ancorato a +baseTop + 2*d dentro la bolla cosi' il cerchio di base non gonfia MAI verso il basso!
+    const float nAncoraTop = nBollaCentro + baseTop + 2.0f * d;
+    const float nPuntaTop  = nBollaCentro - sporgTop;
     daTN(tAsse, nAncoraTop, c.topAx, c.topAy);
     daTN(tAsse, nPuntaTop,  c.topBx, c.topBy);
-    c.topRa = mixf(48.0f * d * vNorm, 6.4f * d * vNorm, curvaBase) * attivaCollo * vivoTop;
-    c.topRb = mixf(26.0f * d * vNorm, 1.60f * d, curvaPunta) * attivaCollo * vivoTop;
-    c.kTop  = mixf(28.0f * d * vNorm, 14.0f * d * vNorm, curvaBase) * attivaCollo * vivoTop;
+    c.topRa = baseTop;
+    c.topRb = mixf(24.0f * d * vNorm, 1.45f * d, std::pow(uPre, 1.22f)) * attivaCollo * vivoTop;
+    c.kTop  = mixf(30.0f * d * vNorm, 14.5f * d * vNorm, restringiPre) * attivaCollo * allargaKTop;
 
-    // Semicono inferiore: cuspide concava e appuntita sul tetto del Dock (niente cupola tonda smussata!)
-    const float nAncoraBot = std::max(12.0f * d, hDockAtt - 4.0f * d);
-    const float nPuntaBot  = hDockAtt + sporgBot;
+    // Semicono inferiore: ancorato a -baseBot - 2*d sotto il tetto curvo del dock (sempre ben sopra il pavimento del dock!)
+    const float nAncoraBot = std::max(baseBot + 4.0f * d, nDockCentro - baseBot - 2.0f * d);
+    const float nPuntaBot  = nDockCentro + sporgBot;
     daTN(tAsse, nAncoraBot, c.botAx, c.botAy);
     daTN(tAsse, nPuntaBot,  c.botBx, c.botBy);
-    c.botRa = mixf(48.0f * d * vNorm, 4.8f * d * vNorm, curvaBase) * attivaCollo * vivoBot;
-    c.botRb = mixf(26.0f * d * vNorm, 1.45f * d, curvaPunta) * attivaCollo * vivoBot;
-    c.kBot  = mixf(28.0f * d * vNorm, 10.5f * d * vNorm, curvaBase) * attivaCollo * vivoBot;
+    c.botRa = baseBot;
+    c.botRb = mixf(24.0f * d * vNorm, 1.35f * d, std::pow(uPre, 1.22f)) * attivaCollo * vivoBot;
+    c.kBot  = mixf(28.0f * d * vNorm, 12.0f * d * vNorm, restringiPre) * attivaCollo * allargaKBot;
 
-    // Fusione centrale tra le due meta': morbida nella clessidra, si spegne gradualmente a zero a p = 0.749
-    const float kColloCentro = mixf(24.0f * d * vNorm, 0.0f, std::pow(clamp01((p - 0.42f) / 0.329f), 1.25f)) * attivaCollo;
+    // Fusione centrale tra le due meta': si spegne morbidamente a zero a p = 0.749
+    const float kColloCentro = mixf(24.0f * d * vNorm, 0.0f, std::pow(clamp01((p - 0.40f) / 0.349f), 1.25f)) * attivaCollo;
     c.kFilo = std::max(kSpalle, kColloCentro);
 
     return c;
 }
 
+// Scatola arrotondata con un singolo lato deformato da un profilo viscoso quartico (gemello CPU dello shader).
+inline float sdBoxViscosoCpu(float px, float py, float cx, float cy, float hw, float hh, float r,
+                             float vnx, float vny, float asseT, float spanOnda, float freccia) {
+    using namespace mat;
+    if (freccia <= 0.01f || spanOnda <= 1.0f) return sdRoundedBox(px - cx, py - cy, hw, hh, r);
+    const float xi = std::fabs((std::fabs(vnx) > 0.5f) ? (py - asseT) : (px - asseT));
+    const float invSpan = 1.0f / spanOnda;
+    const float u = clamp01(xi * invSpan);
+    const float s = 1.0f - u * u;
+    const float delta = freccia * (s * s);
+
+    const float cLocX = cx + vnx * (delta * 0.5f);
+    const float cLocY = cy + vny * (delta * 0.5f);
+    const float hLocX = hw + std::fabs(vnx) * (delta * 0.5f);
+    const float hLocY = hh + std::fabs(vny) * (delta * 0.5f);
+    const float dGrezza = sdRoundedBox(px - cLocX, py - cLocY, hLocX, hLocY, r);
+
+    const float pendenza = 4.0f * freccia * u * s * invSpan;
+    const float latoDef = (px - cx) * vnx + (py - cy) * vny;
+    const float pesoSlope = clamp01(0.5f + latoDef / std::max(std::min(hw, hh), 4.0f));
+    return dGrezza / std::sqrt(1.0f + pesoSlope * pendenza * pendenza);
+}
+
 // Stessa SDF valutabile su CPU (identica al Pixel Shader, 100% continua attraverso lo stacco).
 inline float distanzaCpu(float px, float py, const CostantiGpu& c) {
     using namespace mat;
-    const float dDock = sdRoundedBox(px - c.dockCx, py - c.dockCy, c.dockHw, c.dockHh, c.raggioDock);
-    if (c.modalita < 0.5f) return dDock;
-    const float dBolla = sdRoundedBox(px - c.bollaCx, py - c.bollaCy, c.bollaHw, c.bollaHh, c.raggioBolla);
+    if (c.modalita < 0.5f) return sdRoundedBox(px - c.dockCx, py - c.dockCy, c.dockHw, c.dockHh, c.raggioDock);
+
+    const float dDock = sdBoxViscosoCpu(px, py, c.dockCx, c.dockCy, c.dockHw, c.dockHh, c.raggioDock,
+                                        c.dirNx, c.dirNy, c.asseT, c.spanBot, c.frecciaBot);
+    const float dBolla = sdBoxViscosoCpu(px, py, c.bollaCx, c.bollaCy, c.bollaHw, c.bollaHh, c.raggioBolla,
+                                         -c.dirNx, -c.dirNy, c.asseT, c.spanTop, c.frecciaTop);
 
     float dTop = dBolla;
-    if (c.kTop > 0.02f) {
+    if (c.kTop > 0.02f && (c.topRa > 0.05f || c.topRb > 0.05f)) {
         const float dCuspTop = sdGocciaConica(px, py, c.topAx, c.topAy, c.topBx, c.topBy, c.topRa, c.topRb);
         dTop = smin(dBolla, dCuspTop, c.kTop);
     }
     float dBot = dDock;
-    if (c.kBot > 0.02f) {
+    if (c.kBot > 0.02f && (c.botRa > 0.05f || c.botRb > 0.05f)) {
         const float dCuspBot = sdGocciaConica(px, py, c.botAx, c.botAy, c.botBx, c.botBy, c.botRa, c.botRb);
         dBot = smin(dDock, dCuspBot, c.kBot);
     }
@@ -321,6 +385,8 @@ cbuffer Parametri : register(b0) {
     float3 uTinta; float uOpTinta;
     float uLuceBordo; float uSfocatura; float uHaSfondo; float uSoloShader;
     float2 uBgOff; float2 uBgDim;
+    float2 uDirN; float uAsseT; float uSpanTop;
+    float uFrecciaTop; float uSpanBot; float uFrecciaBot; float uPad0;
 };
 
 Texture2D texSfondo : register(t0);
@@ -358,20 +424,41 @@ float smin(float a, float b, float k) {
     return min(a, b) - h * h * k * 0.25;
 }
 
-float sceneSDF(float2 p) {
-    float dDock = sdRoundedBox(p - uDockC, uDockH, uRDock);
-    if (uModalita < 0.5) return dDock;
+float sdBoxViscoso(float2 p, float2 boxC, float2 boxH, float r,
+                   float2 versoEsterno, float asseT, float spanOnda, float freccia) {
+    if (freccia <= 0.01 || spanOnda <= 1.0) {
+        return sdRoundedBox(p - boxC, boxH, r);
+    }
+    float xi = abs((abs(versoEsterno.x) > 0.5) ? (p.y - asseT) : (p.x - asseT));
+    float invSpan = 1.0 / spanOnda;
+    float u = saturate(xi * invSpan);
+    float s = 1.0 - u * u;
+    float delta = freccia * (s * s);
 
-    float dBolla = sdRoundedBox(p - uBollaC, uBollaH, uRBolla);
+    float2 cLoc = boxC + versoEsterno * (delta * 0.5);
+    float2 hLoc = boxH + abs(versoEsterno) * (delta * 0.5);
+    float dGrezza = sdRoundedBox(p - cLoc, hLoc, r);
+
+    float pendenza = 4.0 * freccia * u * s * invSpan;
+    float latoDef = dot(p - boxC, versoEsterno);
+    float pesoSlope = saturate(0.5 + latoDef / max(min(boxH.x, boxH.y), 4.0));
+    return dGrezza / sqrt(1.0 + pesoSlope * pendenza * pendenza);
+}
+
+float sceneSDF(float2 p) {
+    if (uModalita < 0.5) return sdRoundedBox(p - uDockC, uDockH, uRDock);
+
+    float dDock = sdBoxViscoso(p, uDockC, uDockH, uRDock, uDirN, uAsseT, uSpanBot, uFrecciaBot);
+    float dBolla = sdBoxViscoso(p, uBollaC, uBollaH, uRBolla, -uDirN, uAsseT, uSpanTop, uFrecciaTop);
 
     float dTop = dBolla;
-    if (uKTop > 0.02) {
+    if (uKTop > 0.02 && (uTopRa > 0.05 || uTopRb > 0.05)) {
         float dCuspTop = sdTaperedDrop(p, uTopA, uTopB, uTopRa, uTopRb);
         dTop = smin(dBolla, dCuspTop, uKTop);
     }
 
     float dBot = dDock;
-    if (uKBot > 0.02) {
+    if (uKBot > 0.02 && (uBotRa > 0.05 || uBotRb > 0.05)) {
         float dCuspBot = sdTaperedDrop(p, uBotA, uBotB, uBotRa, uBotRb);
         dBot = smin(dDock, dCuspBot, uKBot);
     }

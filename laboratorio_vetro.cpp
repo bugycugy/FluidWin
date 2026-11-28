@@ -1172,7 +1172,6 @@ static int eseguiEsportazioneHeadless(HINSTANCE inst, const wchar_t* percorsoOut
     if (!app.hwnd || !app.inizializzaGrafica()) return 2;
 
     const int cellW = 760, cellH = 540;
-    const int totW = cellW * 2, totH = cellH * 3;
     app.clientW = cellW;
     app.clientH = cellH;
     app.ricreaBersaglioFinestra();
@@ -1190,31 +1189,49 @@ static int eseguiEsportazioneHeadless(HINSTANCE inst, const wchar_t* percorsoOut
     ComPtr<ID3D11Texture2D> staging;
     if (FAILED(app.dev->CreateTexture2D(&td, nullptr, &staging))) return 3;
 
-    std::vector<UINT> tavola(size_t(totW) * size_t(totH), 0xFF101420u);
-    // In modalita' zoom-75% ispezioniamo 6 fotogrammi ravvicinati proprio a cavallo dello stacco (70% -> 84%)!
+    // Modalita' diagnostica:
+    // - "zoom75": 6 fotogrammi ravvicinati su post-stacco (75.2% -> 76.5% -> 78.0% -> 82.0% -> 88.0% -> 95.0%) per vedere lo stendersi orizzontale!
+    // - "otto8":  8 fotogrammi (4x2) corrispondenti agli 8 disegni dei lati viscosi (36% -> 46% -> 58% -> 71% -> 75.5% -> 81% -> 89% -> 100%)!
     const bool zoomStacco = (std::wcsstr(percorsoOut, L"zoom75") != nullptr);
-    static const double FASI_NORM[6] = {0.00, 0.15, 0.34, 0.58, 0.77, 1.00};
-    static const double FASI_ZOOM[6] = {0.69, 0.735, 0.748, 0.753, 0.775, 0.83};
+    const bool ottoPassi  = (std::wcsstr(percorsoOut, L"otto8") != nullptr);
+    const int nCelle = ottoPassi ? 8 : 6;
+    const int nRighe = ottoPassi ? 4 : 3;
+    const int totWReal = cellW * 2, totHReal = cellH * nRighe;
+    std::vector<UINT> tavola(size_t(totWReal) * size_t(totHReal), 0xFF101420u);
+
+    static const double FASI_NORM[6] = {0.00, 0.15, 0.34, 0.58, 0.78, 1.00};
+    static const double FASI_ZOOM[6] = {0.752, 0.768, 0.785, 0.825, 0.880, 0.955};
+    static const double FASI_OTTO[8] = {0.36, 0.46, 0.57, 0.70, 0.755, 0.815, 0.895, 1.00};
     static const wchar_t* TITOLI_NORM[6] = {
         L"① Stato normale del dock (p = 0%)",
         L"② Il dock inizia ad allungarsi verso l'alto (p = 15%)",
         L"③ Spalle piegate gelatinose, Centro non ancora visibile (p = 34%)",
-        L"④ Collo viscoso a clessidra, il Centro inizia a vedersi (p = 58%)",
-        L"⑤ Stacco graduale con goccia sottile (p = 77%)",
-        L"⑥ Due finestre Liquid Glass separate e nitide (p = 100%)"
+        L"④ Lati viscosi e clessidra, il Centro inizia a vedersi (p = 58%)",
+        L"⑤ Stacco e gocce che iniziano a stendersi (p = 78%)",
+        L"⑥ Due finestre Liquid Glass separate e riposate (p = 100%)"
     };
     static const wchar_t* TITOLI_ZOOM[6] = {
-        L"p = 69.0% • Il collo si assottiglia in un filo",
-        L"p = 73.5% • Filo gelatinoso teso al centro",
-        L"p = 74.8% • Ultimo istante prima dello stacco",
-        L"p = 75.3% • Subito dopo (+1 frame: zero snap!)",
-        L"p = 77.5% • Due piccole puntine affusolate",
-        L"p = 83.0% • Rientro morbido per tensione sup."
+        L"p = 75.2% • Appena staccato (lati ancora inclinati)",
+        L"p = 76.8% • Entrambe le gocce si muovono subito",
+        L"p = 78.5% • Iniziano ad allargarsi in orizzontale",
+        L"p = 82.5% • Le gocce si spalmano lungo i bordi",
+        L"p = 88.0% • Onda larga distesa (puntina residua)",
+        L"p = 95.5% • Quasi completamente spianate"
+    };
+    static const wchar_t* TITOLI_OTTO[8] = {
+        L"① (36%) • Tutta la larghezza scende nel collo",
+        L"② (46%) • I lati si stringono pendendo verso il centro",
+        L"③ (57%) • Riduzione continua dei lati viscosi",
+        L"④ (70%) • Filo stretto ma tutti i lati tirati giù",
+        L"⑤ (75.5%) • Distacco morbido del filo centrale",
+        L"⑥ (81.5%) • Le due gocce si allargano sui bordi",
+        L"⑦ (89.5%) • Gocce stese in orizzontale (lieve punta)",
+        L"⑧ (100%) • Bordi completamente distesi e piatti"
     };
 
-    for (int f = 0; f < 6; ++f) {
-        const double pQui = zoomStacco ? FASI_ZOOM[f] : FASI_NORM[f];
-        const wchar_t* titQui = zoomStacco ? TITOLI_ZOOM[f] : TITOLI_NORM[f];
+    for (int f = 0; f < nCelle; ++f) {
+        const double pQui = ottoPassi ? FASI_OTTO[f] : (zoomStacco ? FASI_ZOOM[f] : FASI_NORM[f]);
+        const wchar_t* titQui = ottoPassi ? TITOLI_OTTO[f] : (zoomStacco ? TITOLI_ZOOM[f] : TITOLI_NORM[f]);
         const LONG dW = 626, dH = 60;
         const LONG dL = (cellW - dW) / 2, dB = cellH - 26, dT = dB - dH;
         const RECT dockR{dL, dT, dL + dW, dB};
@@ -1250,16 +1267,20 @@ static int eseguiEsportazioneHeadless(HINSTANCE inst, const wchar_t* percorsoOut
         app.dc->SetTarget(app.targetD2D.Get());
         app.dc->BeginDraw();
         if (zoomStacco) {
-            // Ingrandisce 2.8x proprio la zona del filo / goccia tra le due finestre!
-            const D2D1_POINT_2F centroZoom{float(cellW) * 0.5f, float(dT - 20)};
-            app.dc->SetTransform(D2D1::Matrix3x2F::Scale(2.8f, 2.8f, centroZoom) *
-                                 D2D1::Matrix3x2F::Translation(0.0f, -120.0f));
+            // Inquadratura 2.0x sull'intera larghezza inferiore del Centro e sul tetto del Dock per vedere lo stendersi orizzontale!
+            const D2D1_POINT_2F centroZoom{float(cellW) * 0.5f, float(dT - 24)};
+            app.dc->SetTransform(D2D1::Matrix3x2F::Scale(2.0f, 2.0f, centroZoom) *
+                                 D2D1::Matrix3x2F::Translation(0.0f, -90.0f));
+        } else if (ottoPassi) {
+            const D2D1_POINT_2F centroZoom{float(cellW) * 0.5f, float(dT - 28)};
+            app.dc->SetTransform(D2D1::Matrix3x2F::Scale(1.45f, 1.45f, centroZoom) *
+                                 D2D1::Matrix3x2F::Translation(0.0f, -40.0f));
         }
         app.dc->DrawBitmap(app.bmpSfondo.Get(), D2D1::RectF(0, 0, float(cellW), float(cellH)));
         app.dc->DrawBitmap(app.bmpLenteCopia.Get(), D2D1::RectF(0, 0, float(cellW), float(cellH)),
                            1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1::RectF(0, 0, float(cellW), float(cellH)));
         app.disegnaIconeSim(dockR);
-        if (pQui > 0.01 && !zoomStacco) {
+        if (pQui > 0.01 && !zoomStacco && !ottoPassi) {
             const D2D1_RECT_F b = vetroliquido::rettangoloBolla(cost);
             app.disegnaContenutoCentroSim(centroR, {b.left + 2, b.top + 2, b.right - 2, b.bottom - 2}, true, pQui);
         }
@@ -1279,7 +1300,7 @@ static int eseguiEsportazioneHeadless(HINSTANCE inst, const wchar_t* percorsoOut
             if (SUCCEEDED(app.ctx->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) {
                 const int colIdx = f % 2, rowIdx = f / 2;
                 for (int y = 0; y < cellH; ++y) {
-                    UINT* dst = &tavola[size_t(rowIdx * cellH + y) * size_t(totW) + size_t(colIdx * cellW)];
+                    UINT* dst = &tavola[size_t(rowIdx * cellH + y) * size_t(totWReal) + size_t(colIdx * cellW)];
                     const BYTE* src = static_cast<const BYTE*>(map.pData) + size_t(y) * map.RowPitch;
                     std::memcpy(dst, src, size_t(cellW) * 4);
                     for (int x = 0; x < cellW; ++x) dst[x] |= 0xFF000000u;
@@ -1289,7 +1310,7 @@ static int eseguiEsportazioneHeadless(HINSTANCE inst, const wchar_t* percorsoOut
         }
     }
 
-    const bool ok = salvaBitmapPng(app.wic.Get(), percorsoOut, totW, totH, tavola.data());
+    const bool ok = salvaBitmapPng(app.wic.Get(), percorsoOut, totWReal, totHReal, tavola.data());
     app.motoreLiquido.chiudi();
     DestroyWindow(app.hwnd);
     gLab = nullptr;
