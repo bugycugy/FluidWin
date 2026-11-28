@@ -4260,11 +4260,13 @@ public:
     void (*impostazioni)(const RECT* da) = nullptr;
     bool paginaImpostazioni = false;
     double extraImpostazioni = 0, velocitaExtraImpostazioni = 0;
+    double salitaImpostazioni = 0, velocitaSalitaImpostazioni = 0;
     static constexpr float larghezzaExtraImpostazioni = 136;
-    static constexpr float LARGHEZZA_IMPOSTAZIONI = 640;   // larghezza minima delle impostazioni nel pannello (px a 100%)
-    // px in piu' verso cui si allarga il pannello quando diventa le impostazioni (calcolato al clic: abbastanza perche'
-    // le impostazioni abbiano testi della loro misura normale, non rimpiccioliti)
+    static constexpr float LARGHEZZA_IMPOSTAZIONI = 780;   // larghezza naturale delle impostazioni (LARGO = 780 in impostazioni.h)
+    static constexpr float ALTEZZA_IMPOSTAZIONI = 524;     // altezza comoda e ariosa per leggere tutte le sezioni
+    // px in piu' verso cui si allarga e sale il pannello quando diventa le impostazioni
     float extraImpostazioniObiettivo = 0;
+    float salitaImpostazioniObiettivo = 0;
     // Dock ai lati: il centro di controllo nasce dal vetro del dock, che e' alto quanto il dock. Il pannello prende
     // tutta quell'altezza (prima stava centrato, piu' basso, e il vetro unito restava vuoto sopra e sotto) e il centro
     // di controllo si ingrandisce di questo fattore per riempirla, larghezza compresa (1: dock in basso o in alto)
@@ -4278,7 +4280,7 @@ public:
     void aggiornaPaginaImpostazioni() {
         if (slotCorrente == 0) pDirty = true; else altra.pDirty = true;
     }
-    void (*mostraPaginaImpostazioni)(HWND, LONG) = nullptr;
+    void (*mostraPaginaImpostazioni)(HWND, LONG, LONG) = nullptr;
     void (*adattaPaginaImpostazioni)() = nullptr;
     void (*staccaPaginaImpostazioni)() = nullptr;
     void tornaAiComandi() {

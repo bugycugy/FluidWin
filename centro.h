@@ -173,12 +173,13 @@ inline auto Motore::apriPannello(int tipo) -> void {
             allineaPannelloAlDock();
         }
         if (vetroComposto) {
-            // Fotografa la porzione di schermo dietro al dock e al futuro Centro PRIMA che il pannello compaia,
-            // cosi' la legge di Snell rifrange le finestre e lo sfondo reali lungo tutta la divisione gelatinosa!
+            // Fotografa la porzione di schermo dietro al dock, al futuro Centro e all'eventuale salita/allargamento
+            // delle Impostazioni PRIMA che il pannello compaia, cosi' la legge di Snell rifrange sempre i pixel veri!
             RECT areaCattura{};
             UnionRect(&areaCattura, &baseVetroCentro, &rettPannello);
-            const LONG margineLente = std::lround(36.0f * dpi);
-            InflateRect(&areaCattura, margineLente, margineLente);
+            const LONG extraW = std::lround(260.0f * dpi);
+            const LONG extraH = std::lround(260.0f * dpi);
+            InflateRect(&areaCattura, extraW, extraH);
             IntersectRect(&areaCattura, &areaCattura, &schermo);
             sfondoDock.catturaSfondoLente(areaCattura, baseVetroCentro);
         }
@@ -380,7 +381,11 @@ inline auto Motore::altezzaControllo() const -> float {
 }
 
 inline auto Motore::nascondiPannello() -> void {
-    if (slotCorrente == 0) extraImpostazioni = velocitaExtraImpostazioni = 0;
+    if (slotCorrente == 0) {
+        extraImpostazioni = velocitaExtraImpostazioni = 0;
+        salitaImpostazioni = velocitaSalitaImpostazioni = 0;
+        extraImpostazioniObiettivo = salitaImpostazioniObiettivo = 0;
+    }
     if (slotCorrente == 0 && paginaImpostazioni) {
         paginaImpostazioni = false;
         if (staccaPaginaImpostazioni) staccaPaginaImpostazioni();
@@ -406,21 +411,22 @@ inline auto Motore::nascondiPannello() -> void {
 // mentre torna davanti gira larga da sinistra. Il vetro copre esattamente il contenuto trasformato.
 inline auto Motore::allineaPannelloAlDock() -> void {
     if (IsRectEmpty(&baseVetroCentro)) return;
+    const RECT prima = rettPannello;
     const LONG sinistra = std::max(schermo.left, baseVetroCentro.left);
     const LONG destra = std::min(schermo.right, baseVetroCentro.right);
     const LONG massimo = std::min(LONG(larghezzaSuperficieCentro), schermo.right - schermo.left - 16);
     LONG larghezza = 0;
     if (centroSeparato) {
-        // Dock lungo: il Centro non si stira piu' su tutta la lunghezza del dock, ma prende una misura compatta armoniosa!
+        // Dock lungo: il Centro prende una misura compatta, e aprendo le Impostazioni si allarga e sale verso l'alto!
         const float baseIdeale = std::max((float)PWMAX, std::round(larghezzaIdealeCentro * dpi));
         larghezza = std::min(massimo, LONG(std::lround(baseIdeale + extraImpostazioni)));
-        const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi);
+        const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi + salitaImpostazioni);
         const LONG altoAtt = rettPannello.bottom - rettPannello.top;
         if (lato == 1) {
-            rettPannello.top = baseVetroCentro.bottom + staccoSplit;
+            rettPannello.top = std::min(schermo.bottom - 8 - altoAtt, baseVetroCentro.bottom + staccoSplit);
             rettPannello.bottom = rettPannello.top + altoAtt;
         } else {
-            rettPannello.bottom = baseVetroCentro.top - staccoSplit;
+            rettPannello.bottom = std::max(schermo.top + 8 + altoAtt, baseVetroCentro.top - staccoSplit);
             rettPannello.top = rettPannello.bottom - altoAtt;
         }
     } else {
@@ -428,12 +434,11 @@ inline auto Motore::allineaPannelloAlDock() -> void {
     }
     const LONG x = std::clamp(sinistra + (destra - sinistra - larghezza) / 2,
                               schermo.left + 8, std::max(schermo.left + 8, schermo.right - larghezza - 8));
-    if (rettPannello.left == x && rettPannello.right == x + larghezza) { metaVetroCentro = rettPannello; return; }
     rettPannello.left = x;
     rettPannello.right = x + larghezza;
     metaVetroCentro = rettPannello;
     PW = float(larghezza);
-    pDirty = true;
+    if (!EqualRect(&prima, &rettPannello)) pDirty = true;
 }
 
 inline auto Motore::posizionaPannello(double k) -> void {
@@ -443,13 +448,20 @@ inline auto Motore::posizionaPannello(double k) -> void {
             const float baseW = centroSeparato ? std::max((float)PWMAX, std::round(larghezzaIdealeCentro * dpi))
                                                : std::round(PWMAX * scalaLato);
             LONG w = std::min(LONG(larghezzaSuperficieCentro), LONG(baseW + std::round(extraImpostazioni)));
-            const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi);
+            const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi + salitaImpostazioni);
             if (lato == 2) {
                 if (centroSeparato) rettPannello.left = baseVetroCentro.right + staccoSplit;
                 rettPannello.right = std::min(schermo.right - 8, rettPannello.left + w);
             } else {
                 if (centroSeparato) rettPannello.right = baseVetroCentro.left - staccoSplit;
                 rettPannello.left = std::max(schermo.left + 8, rettPannello.right - w);
+            }
+            if (centroSeparato) {
+                const LONG altoAtt = rettPannello.bottom - rettPannello.top;
+                LONG top = (baseVetroCentro.top + baseVetroCentro.bottom - altoAtt) / 2;
+                top = std::clamp(top, schermo.top + 8, std::max(schermo.top + 8, schermo.bottom - altoAtt - 8));
+                rettPannello.top = top;
+                rettPannello.bottom = top + altoAtt;
             }
             PW = float(rettPannello.right - rettPannello.left);
         }
@@ -575,8 +587,12 @@ inline auto Motore::renderPannello() -> bool {
     if (rettPannello.bottom - rettPannello.top != alto) {   // (col dock in alto resta fermo il bordo in alto, sotto il dock)
         if (lato == 1) rettPannello.bottom = rettPannello.top + alto; else rettPannello.top = rettPannello.bottom - alto;
     }
-    if (slotCorrente == 0 && centroDalDock && molla(extraImpostazioni,velocitaExtraImpostazioni,
-            paginaImpostazioni ? extraImpostazioniObiettivo : 0, 230, 1.0, .1)) pAnimazione = true;
+    if (slotCorrente == 0 && centroDalDock) {
+        if (molla(extraImpostazioni, velocitaExtraImpostazioni,
+                  paginaImpostazioni ? extraImpostazioniObiettivo : 0.0, 220, 0.96, 0.1)) pAnimazione = true;
+        if (molla(salitaImpostazioni, velocitaSalitaImpostazioni,
+                  (paginaImpostazioni && centroSeparato) ? salitaImpostazioniObiettivo : 0.0, 210, 0.96, 0.1)) pAnimazione = true;
+    }
     posizionaPannello(k); pK = k;
     if (paginaImpostazioni && slotCorrente == 0 && adattaPaginaImpostazioni) adattaPaginaImpostazioni();
 
@@ -598,12 +614,14 @@ inline auto Motore::renderPannello() -> bool {
     elementi.clear();
     dc->PushAxisAlignedClip({0, 0, PW, hv}, D2D1_ANTIALIAS_MODE_ALIASED);
     if (paginaImpostazioni && slotCorrente == 0 && dipingiImpostazioni) {
-        // (opacita' che segue l'allargamento; senza spazio per allargarsi le impostazioni compaiono subito)
         const float u = extraImpostazioniObiettivo > 1 ? std::clamp(float(extraImpostazioni) / extraImpostazioniObiettivo, 0.f, 1.f) : 1.f;
-        dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                      D2D1::IdentityMatrix(),u),nullptr);
-        dipingiImpostazioni(dc,pennello,coloreAuto ? scuro : fondoScuro);
-        dc->PopLayer();
+        const float opImp = std::clamp((u - 0.12f) / 0.88f, 0.0f, 1.0f);
+        if (opImp > 0.005f) {
+            dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                          D2D1::IdentityMatrix(), opImp * opImp * (3.0f - 2.0f * opImp)), nullptr);
+            dipingiImpostazioni(dc, pennello, coloreAuto ? scuro : fondoScuro);
+            dc->PopLayer();
+        }
     }
     else if (tVista < 0) disegnaVista(pannelloTipo, PH, scuro, ink, D2D1::Matrix3x2F::Identity());
     else {
@@ -2423,18 +2441,39 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
             sistema::Sistema::impostaTema(!sistema::Sistema::temaScuro());
             aggiornaTemaVetri(); dirty = true; pDirty = true;
             break;
-        case A_FLUIDWIN: {   // le impostazioni crescono dal vetro del pannello (il contenuto qui svanisce sul posto)
+        case A_FLUIDWIN: {   // le impostazioni crescono dal vetro del pannello salendo e ingrandendosi per piena leggibilita'
             if (centroDalDock && mostraPaginaImpostazioni) {
                 paginaImpostazioni = true;
                 pDirty = pAnimazione = true;
-                const LONG spazio = lato == 2 ? schermo.right - rettPannello.left :
-                                   lato == 3 ? rettPannello.right - schermo.left : schermo.right - schermo.left;
-                // Larghezza: quanto basta perche' le impostazioni stiano alla loro misura (vedi Finestra::apri in
-                // impostazioni.h: sotto ~640 px a 100% rimpicciolivano testi e controlli, al 76% col pannello largo 472)
-                const LONG obiettivo = LONG(std::lround(std::max(PW + larghezzaExtraImpostazioni * dpi, LARGHEZZA_IMPOSTAZIONI * dpi)));
-                const LONG larghezzaEspansa = std::min({LONG(larghezzaSuperficieCentro), spazio, obiettivo});
+                const int staccoBase = (int)std::lround(staccoCentroSeparato * dpi);
+                LONG spazioW = schermo.right - schermo.left - 16;
+                if (lato == 2) spazioW = schermo.right - (centroSeparato ? baseVetroCentro.right + staccoBase : rettPannello.left) - 16;
+                else if (lato == 3) spazioW = (centroSeparato ? baseVetroCentro.left - staccoBase : rettPannello.right) - schermo.left - 16;
+
+                const LONG obiettivoW = LONG(std::lround(std::max(PW + larghezzaExtraImpostazioni * dpi, LARGHEZZA_IMPOSTAZIONI * dpi)));
+                const LONG larghezzaEspansa = std::min({LONG(larghezzaSuperficieCentro), std::max(LONG(PWMAX), spazioW), obiettivoW});
                 extraImpostazioniObiettivo = float(std::max(0L, larghezzaEspansa - LONG(PW)));
-                mostraPaginaImpostazioni(pannello, larghezzaEspansa);
+
+                const float hIdeale = std::min(PHMAX, std::round(ALTEZZA_IMPOSTAZIONI * dpi));
+                float salita = 0.0f;
+                float hArrivo = std::min(altezzaMassimaP(), hIdeale);
+                if (centroSeparato) {
+                    if (!verticale()) {
+                        const LONG spazioDispY = (lato == 1)
+                            ? (schermo.bottom - (baseVetroCentro.bottom + staccoBase) - LONG(16 * dpi))
+                            : ((baseVetroCentro.top - staccoBase) - schermo.top - LONG(16 * dpi));
+                        const float avanzoY = std::max(0.0f, float(spazioDispY) - hIdeale);
+                        salita = std::min(88.0f * dpi, avanzoY * 0.45f);
+                        hArrivo = std::min(PHMAX, std::max(PH, std::min(hIdeale, float(spazioDispY) - salita)));
+                    } else {
+                        const float avanzoX = std::max(0.0f, float(spazioW - larghezzaEspansa));
+                        salita = std::min(68.0f * dpi, avanzoX * 0.35f);
+                        hArrivo = std::min({PHMAX, float(schermo.bottom - schermo.top - LONG(24 * dpi)), hIdeale});
+                    }
+                }
+                salitaImpostazioniObiettivo = salita;
+                PH = hArrivo;
+                mostraPaginaImpostazioni(pannello, larghezzaEspansa, LONG(std::lround(hArrivo)));
                 break;
             }
             RECT r = rettPannello;

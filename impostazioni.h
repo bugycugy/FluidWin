@@ -232,7 +232,7 @@ public:
         SetWindowLongPtrW(v.fin, GWL_STYLE, WS_POPUP);
         ospite = nullptr;
     }
-    void apri(const RECT* da = nullptr, bool dalMouse = false, HWND padre = nullptr, LONG larghezzaEspansa = 0) {
+    void apri(const RECT* da = nullptr, bool dalMouse = false, HWND padre = nullptr, LONG larghezzaEspansa = 0, LONG altezzaEspansa = 0) {
         if (!v.fin && !v.crea(L"FluidWin.Impostazioni", vetro::procedura<Finestra>, this, true, 2, true, false)) return;
         // Richieste dentro il pannello del dock (padre) mentre sono gia' aperte come finestra a parte (dal menu del dock o
         // dall'icona di notifica): la finestra a parte si chiude e si riparte qui come ospite. Prima si usciva subito,
@@ -263,9 +263,9 @@ public:
             ++v.giroRt;
             const float scalaMonitor = vetro::dpiMonitor(MonitorFromWindow(padre, MONITOR_DEFAULTTONEAREST));
             const float larghezza = float(std::max(client.right, larghezzaEspansa));
-            // Calcolata una volta sulla larghezza di arrivo: testi e controlli non cambiano scala durante l'animazione.
-            v.dpi = std::min({1.28f * client.right / 625.f, 1.08f * scalaMonitor,
-                              larghezza / 620.f, client.bottom / 455.f});
+            const float altezza   = float(std::max(client.bottom, altezzaEspansa));
+            // Calcolata sulle misure reali di arrivo (780x524 * dpi): testi e controlli hanno scala piena 1:1 nitida e leggibile!
+            v.dpi = std::min({scalaMonitor, larghezza / 740.f, altezza / 470.f});
         }
         const float d = v.dpi;
         // misura fissa; su schermi piccoli quanto ci sta (le sezioni sono corte, entrano comunque)

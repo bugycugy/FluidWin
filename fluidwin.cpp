@@ -4967,7 +4967,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     gDock.esci = [] { logf("esci dal menu del dock"); PostQuitMessage(0); };
     gImpostazioni.esci = [] { logf("esci dalle impostazioni"); PostQuitMessage(0); };
     gDock.impostazioni = [](const RECT* da) { gImpostazioni.apri(da, da == nullptr); };
-    gDock.mostraPaginaImpostazioni = [](HWND h, LONG larghezza) { gImpostazioni.apri(nullptr, false, h, larghezza); };
+    gDock.mostraPaginaImpostazioni = [](HWND h, LONG larghezza, LONG altezza) { gImpostazioni.apri(nullptr, false, h, larghezza, altezza); };
     gDock.adattaPaginaImpostazioni = [] { gImpostazioni.adattaAlDock(); };
     gDock.dipingiImpostazioni = [](ID2D1RenderTarget* rt, ID2D1SolidColorBrush* pen, bool scuro) {
         gImpostazioni.dipingiNelDock(rt,pen,scuro);
