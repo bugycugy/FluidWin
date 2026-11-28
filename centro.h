@@ -339,18 +339,12 @@ inline auto Motore::riapriControllo() -> void {
 
 inline auto Motore::chiudiPannello() -> void {
     if (pannelloTipo == P_NESSUNO || pChiusura || pDissolvi < 0) return;   // (verso le impostazioni: svanisce da solo)
-    // chiuso mentre si apriva: la chiusura parte dall'altezza a cui e' arrivato, non da tutto aperto
+    // chiuso mentre si apriva: la chiusura parte dall'altezza a cui e' arrivato, con la stessa velocita' simmetrica dell'apertura
     const double k = std::clamp(pK < 0 ? 0.0 : pK, 0.0, 1.0);
     double xIniz = std::sqrt(1.0 - k);
-    if (centroDalDock && centroSeparato) {
-        // Inversa numerica rapida di k = 1 - x^2*(3 - 2*x) (smoothstep rovesciata) su [0, 1]
-        double lo = 0.0, hi = 1.0;
-        for (int i = 0; i < 14; ++i) {
-            const double m = 0.5 * (lo + hi);
-            const double km = 1.0 - m * m * (3.0 - 2.0 * m);
-            if (km > k) lo = m; else hi = m;
-        }
-        xIniz = 0.5 * (lo + hi);
+    if (centroDalDock) {
+        const double esp = centroSeparato ? 1.85 : 4.0;
+        xIniz = std::pow(1.0 - k, 1.0 / esp);
     }
     pChiusura = true; pT0 = adesso() - xIniz * durataChiusuraCentro(); pDirty = true; chiudiAlle = -1;
     if (trascinaVolume || trascinaLum || trascinaMixer >= 0) { trascinaVolume = trascinaLum = false; trascinaMixer = -1; ReleaseCapture(); }
@@ -565,7 +559,12 @@ inline auto Motore::renderPannello() -> bool {
         pAnimazione = x < 1 || posaInMoto;
     } else {
         const double x = std::clamp((ora - pT0) / durataChiusuraCentro(), 0.0, 1.0);
-        k = (centroDalDock && centroSeparato) ? (1.0 - x * x * (3.0 - 2.0 * x)) : (1.0 - x * x);
+        if (centroDalDock) {
+            const double esp = centroSeparato ? 1.85 : 4.0;
+            k = 1.0 - std::pow(x, esp);   // esatto film all'incontrario con la stessa velocita' dell'apertura!
+        } else {
+            k = 1.0 - x * x;
+        }
         pAnimazione = x < 1 || posaInMoto;
         if (x >= 1) { nascondiPannello(); return false; }
     }

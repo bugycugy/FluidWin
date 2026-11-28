@@ -507,22 +507,13 @@ struct AppLab {
         const double p = std::clamp(progresso, 0.0, 1.0);
         const bool dividi = dockSuperaSoglia();
         const double velocita = std::max(0.15, double(velocitaAnim));
+        const double dur = (dividi ? 0.58 : 0.42) / velocita;
+        const double esp = dividi ? 1.85 : 4.0;
         if (versoApertura) {
-            const double dur = (dividi ? 0.58 : 0.42) / velocita;
-            const double esp = dividi ? 1.85 : 4.0;
             const double x = 1.0 - std::pow(1.0 - p, 1.0 / esp);
             tInizio = oraSecondi() - x * dur;
         } else {
-            const double dur = (dividi ? 0.34 : 0.17) / velocita;
-            double x = std::sqrt(1.0 - p);
-            if (dividi) {
-                double lo = 0.0, hi = 1.0;
-                for (int i = 0; i < 14; ++i) {
-                    const double m = 0.5 * (lo + hi);
-                    if (1.0 - m * m * (3.0 - 2.0 * m) > p) lo = m; else hi = m;
-                }
-                x = 0.5 * (lo + hi);
-            }
+            const double x = std::pow(1.0 - p, 1.0 / esp);
             tInizio = oraSecondi() - x * dur;
         }
     }
@@ -555,15 +546,14 @@ struct AppLab {
         const double ora = oraSecondi();
         const bool dividi = dockSuperaSoglia();
         const double velocita = std::max(0.15, double(velocitaAnim));
+        const double dur = (dividi ? 0.58 : 0.42) / velocita;
+        const double esp = dividi ? 1.85 : 4.0;
+        const double x = std::clamp((ora - tInizio) / dur, 0.0, 1.0);
         if (direzioneApri) {
-            const double dur = (dividi ? 0.58 : 0.42) / velocita;
-            const double x = std::clamp((ora - tInizio) / dur, 0.0, 1.0);
-            progresso = 1.0 - std::pow(1.0 - x, dividi ? 1.85 : 4.0);
+            progresso = 1.0 - std::pow(1.0 - x, esp);
             if (x >= 1.0) { progresso = 1.0; inMoto = false; }
         } else {
-            const double dur = (dividi ? 0.34 : 0.17) / velocita;
-            const double x = std::clamp((ora - tInizio) / dur, 0.0, 1.0);
-            progresso = dividi ? (1.0 - x * x * (3.0 - 2.0 * x)) : (1.0 - x * x);
+            progresso = 1.0 - std::pow(x, esp);
             if (x >= 1.0) { progresso = 0.0; inMoto = false; }
         }
     }

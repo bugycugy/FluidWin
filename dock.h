@@ -1294,7 +1294,7 @@ private:
         return !centroDalDock ? 0.25 : (centroSeparato ? (0.58 / std::max(0.2, double(velocitaSplitCentro))) : 0.42);
     }
     double durataChiusuraCentro() const {
-        return (centroDalDock && centroSeparato) ? (0.34 / std::max(0.2, double(velocitaSplitCentro))) : 0.17;
+        return !centroDalDock ? 0.17 : durataAperturaCentro();
     }
 
     void applicaVetroCentro() {
