@@ -203,13 +203,33 @@ inline std::vector<std::wstring> percorsiSelezionati(IShellItemArray* a) {
     return r;
 }
 
-// Rinomina: il file con il fuoco entra nella modifica del nome, nella vista (desktop o Esplora file). La voce "Rinomina"
-// del menu della vista e' un comando interno di Esplora file: chiamata da qui risponde E_NOTIMPL e non fa niente
-inline bool rinomina(IFolderView2* fv, HWND radice) {
-    int i = -1;
+// indice dell'elemento con quel nome visualizzato, se e' uno solo (-1 se manca o se i nomi sono doppi)
+inline int indiceUnico(IFolderView2* fv, const std::wstring& nome) {
+    int indice = -1, quanti = 0, n = 0;
+    if (!fv || nome.empty() || FAILED(fv->ItemCount(SVGIO_ALLVIEW, &n))) return -1;
+    for (int i = 0; i < n && n < 20000 && quanti < 2; i++) {
+        IShellItem* it = nullptr; LPWSTR s = nullptr;
+        if (FAILED(fv->GetItem(i, IID_PPV_ARGS(&it))) || !it) continue;
+        if (SUCCEEDED(it->GetDisplayName(SIGDN_NORMALDISPLAY, &s)) && s) { if (nome == s) { indice = i; quanti++; } CoTaskMemFree(s); }
+        it->Release();
+    }
+    return quanti == 1 ? indice : -1;
+}
+
+// Rinomina: l'elemento cliccato col tasto destro entra nella modifica del nome, nella vista (desktop o Esplora file).
+// La voce "Rinomina" del menu della vista e' un comando interno di Esplora file: chiamata da qui risponde E_NOTIMPL e
+// non fa niente. cliccato: l'indice dell'elemento del clic (-1 se non si sa). Prima si usava sempre quello col fuoco:
+// con piu' elementi selezionati e il clic su uno gia' selezionato, FluidWin non sposta il fuoco, e la casella si apriva
+// su un altro (provato: clic su Alfa, casella su Beta; Windows nelle stesse condizioni rinomina Alfa). Solo se non si
+// sa quale e' stato cliccato si usa ancora il fuoco
+inline bool rinomina(IFolderView2* fv, HWND radice, int cliccato) {
+    int i = cliccato;
     if (!fv) return false;
-    if ((FAILED(fv->GetFocusedItem(&i)) || i < 0) && (FAILED(fv->GetSelectedItem(-1, &i)) || i < 0)) return false;
+    if (i < 0 && (FAILED(fv->GetFocusedItem(&i)) || i < 0) && (FAILED(fv->GetSelectedItem(-1, &i)) || i < 0)) return false;
     SetForegroundWindow(radice);   // (la casella del nome si apre solo nella finestra in primo piano)
+    // (SVSI_EDIT da solo apre la casella sull'elemento col fuoco, qualunque sia i: provato. Prima il fuoco va
+    // sull'elemento, come fa Windows al clic destro; la selezione resta com'e')
+    if (cliccato >= 0) fv->SelectItem(i, SVSI_FOCUSED);
     return SUCCEEDED(fv->SelectItem(i, SVSI_EDIT));
 }
 
@@ -338,14 +358,19 @@ inline bool mostra(POINT pt, HWND proprietario, const std::function<void(const c
     }
     tElemento = ms();
     IContextMenu* cm = nullptr;
-    sv->GetItemObject(cosa == 1 ? SVGIO_SELECTION : SVGIO_BACKGROUND, IID_PPV_ARGS(&cm));
+    const HRESULT hrMenu = sv->GetItemObject(cosa == 1 ? SVGIO_SELECTION : SVGIO_BACKGROUND, IID_PPV_ARGS(&cm));
+    // (le tre uscite verso il menu di Windows che prima non lasciavano traccia: menu della shell non dato, non riempito,
+    // vuoto. Viste provando Rinomina con piu' elementi selezionati in Esplora file)
+    if ((FAILED(hrMenu) || !cm) && registro) { char b[120]; snprintf(b, 120, "tasto destro: menu della shell non ottenuto (0x%08lx), menu di Windows", (unsigned long)hrMenu); registro(b); }
     // la selezione per Condividi presa insieme al menu della shell (non dopo: Explorer puo' cambiarla intanto, e il menu
     // restava di A con Condividi su B, R20261121-120822 su S4). Solo l'elenco degli elementi: i percorsi dopo
     IShellItemArray* selezione = nullptr;
     if (cm && cosa == 1 && fv && FAILED(fv->GetSelection(FALSE, &selezione))) selezione = nullptr;
     if (cm) {
         HMENU m = CreatePopupMenu();
-        if (SUCCEEDED(cm->QueryContextMenu(m, 0, 1, 0x7EFF, CMF_NORMAL | CMF_CANRENAME))) {
+        const HRESULT hrQ = cm->QueryContextMenu(m, 0, 1, 0x7EFF, CMF_NORMAL | CMF_CANRENAME);
+        if (FAILED(hrQ) && registro) { char b[120]; snprintf(b, 120, "tasto destro: menu della shell non riempito (0x%08lx), menu di Windows", (unsigned long)hrQ); registro(b); }
+        if (SUCCEEDED(hrQ)) {
             tShell = ms();
             IContextMenu2* cm2 = nullptr; IContextMenu3* cm3 = nullptr;
             cm->QueryInterface(IID_PPV_ARGS(&cm2)); cm->QueryInterface(IID_PPV_ARGS(&cm3));
@@ -399,6 +424,7 @@ inline bool mostra(POINT pt, HWND proprietario, const std::function<void(const c
                 if (cm3) { LRESULT r = 0; cm3->HandleMenuMsg2(WM_INITMENUPOPUP, (WPARAM)s, 0, &r); }
                 else if (cm2) cm2->HandleMenuMsg(WM_INITMENUPOPUP, (WPARAM)s, 0);
             };
+            if (voci.empty() && registro) registro("tasto destro: menu della shell senza voci, menu di Windows");
             if (!voci.empty()) {
                 ok = true;
                 if (registro) {
@@ -416,7 +442,10 @@ inline bool mostra(POINT pt, HWND proprietario, const std::function<void(const c
                 for (const auto& x : voci) if (x.id == cmd && cmd > 0) { quale = x.pulsante; break; }
                 bool fatto = false;
                 if (quale == menu::I_RINOMINA) {
-                    fatto = rinomina(fv, radice);
+                    // l'elemento del clic: sul desktop gia' noto; in Esplora file cercato per nome solo ora (nomi doppi
+                    // o non trovato: -1, e vale il fuoco come prima)
+                    const int cliccato = cosa != 1 ? -1 : indiceDesktop >= 0 ? indiceDesktop : indiceUnico(fv, nome);
+                    fatto = rinomina(fv, radice, cliccato);
                     if (registro) registro(fatto ? "tasto destro: rinomina (casella del nome nella vista)" : "tasto destro: rinomina non riuscita, comando del menu");
                 } else if (quale == menu::I_CONDIVIDI) {
                     fatto = condividi::file(percorsiSelezionati(selezione), pt, radice, registro);
