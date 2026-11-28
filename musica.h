@@ -148,11 +148,12 @@ private:
         const HRESULT hr = RoGetActivationFactory(cl, __uuidof(IInspectable), (void**)&fab);
         WindowsDeleteString(cl);
         if (FAILED(hr) || !fab) return false;
-        static const IID IID_Fabbrica = {0x00000035, 0, 0, {0xC0, 0, 0, 0, 0, 0, 0, 0x46}};
-        ULONG n = 0; IID* ids = nullptr; fab->GetIids(&n, &ids);
+        // SDK 10.0.26100, windows.media.control.h: RequestAsync e' il primo metodo di questa
+        // interfaccia statica; scegliere il primo IID enumerato non garantiva la vtable corretta.
+        static const IID IID_MediaStatics = {0x2050c4ee, 0x11a0, 0x57de, {0xae, 0xd7, 0xc9, 0x7c, 0x70, 0x33, 0x82, 0x45}};
         void* stat = nullptr;
-        for (ULONG i = 0; i < n && !stat; i++) if (!IsEqualIID(ids[i], IID_Fabbrica)) fab->QueryInterface(ids[i], &stat);
-        CoTaskMemFree(ids); fab->Release();
+        fab->QueryInterface(IID_MediaStatics, &stat);
+        fab->Release();
         if (!stat) return false;
         void* op = nullptr;
         abi::metodo<abi::FnPtr>(stat, 6)(stat, &op);   // RequestAsync

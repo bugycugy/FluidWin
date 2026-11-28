@@ -135,21 +135,27 @@ private:
     // i 12 file (o cartelle) cambiati piu' di recente, senza nascosti e di sistema
     void leggi() {
         libera();
+        // Bastano i 12 piu' recenti: non si alloca e ordina l'intera cartella per mostrarne una pagina.
         std::vector<std::pair<ULONGLONG, File>> tutti;
+        tutti.reserve(COLONNE * 3);
         WIN32_FIND_DATAW fd;
-        HANDLE h = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+        HANDLE h = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
         if (h != INVALID_HANDLE_VALUE) {
             do {
                 if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
                 if (fd.dwFileAttributes & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) continue;
-                File f; f.nome = fd.cFileName; f.percorso = dir + L"\\" + fd.cFileName;
                 const ULONGLONG t = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) | fd.ftLastWriteTime.dwLowDateTime;
                 const ULONGLONG c = ((ULONGLONG)fd.ftCreationTime.dwHighDateTime << 32) | fd.ftCreationTime.dwLowDateTime;
-                tutti.push_back({std::max(t, c), std::move(f)});   // (un file scaricato puo' avere la data di modifica vecchia)
+                const ULONGLONG data = std::max(t, c);   // un download puo' avere la data di modifica vecchia
+                if (tutti.size() == (size_t)COLONNE * 3 && data <= tutti.back().first) continue;
+                if (tutti.size() == (size_t)COLONNE * 3) tutti.pop_back();
+                File f; f.nome = fd.cFileName; f.percorso = dir + L"\\" + fd.cFileName;
+                const auto posto = std::upper_bound(tutti.begin(), tutti.end(), data,
+                    [](ULONGLONG a, const auto& b) { return a > b.first; });
+                tutti.insert(posto, {data, std::move(f)});
             } while (FindNextFileW(h, &fd));
             FindClose(h);
         }
-        std::sort(tutti.begin(), tutti.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         for (size_t i = 0; i < tutti.size() && i < (size_t)COLONNE * 3; i++) file.push_back(std::move(tutti[i].second));
     }
 
@@ -174,10 +180,19 @@ private:
             CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             for (const auto& p : percorsi) {
                 Immagine im; im.percorso = p;
+                // Lo stato cloud si rilegge nel thread, non solo all'apertura: puo' essere cambiato nel frattempo.
+                // INCACHEONLY non estrae immagini dal file; il ripiego MEMORYONLY evita anche di estrarre icone.
+                const DWORD attributi = GetFileAttributesW(p.c_str());
+                const bool cloud = attributi == INVALID_FILE_ATTRIBUTES ||
+                    (attributi & (FILE_ATTRIBUTE_OFFLINE | 0x00400000 /* RECALL_ON_DATA_ACCESS */ | 0x00040000 /* RECALL_ON_OPEN */));
                 IShellItemImageFactory* fab = nullptr;
                 if (SUCCEEDED(SHCreateItemFromParsingName(p.c_str(), nullptr, IID_PPV_ARGS(&fab)))) {
                     HBITMAP hb = nullptr;
-                    if (SUCCEEDED(fab->GetImage({lato, lato}, SIIGBF_BIGGERSIZEOK, &hb)) && hb) {
+                    HRESULT hr = fab->GetImage({lato, lato}, (SIIGBF)(SIIGBF_BIGGERSIZEOK | SIIGBF_INCACHEONLY), &hb);
+                    if (FAILED(hr)) hr = fab->GetImage({lato, lato}, cloud
+                        ? (SIIGBF)(SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY | SIIGBF_MEMORYONLY)
+                        : SIIGBF_BIGGERSIZEOK, &hb);
+                    if (SUCCEEDED(hr) && hb) {
                         BITMAP bm{}; GetObject(hb, sizeof(bm), &bm);
                         if (bm.bmWidth > 0 && bm.bmHeight > 0 && bm.bmWidth <= 2048 && bm.bmHeight <= 2048) {
                             im.px.resize((size_t)bm.bmWidth * bm.bmHeight); im.w = bm.bmWidth; im.h = bm.bmHeight;

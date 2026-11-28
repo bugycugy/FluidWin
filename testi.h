@@ -133,6 +133,9 @@ inline void allinea(IDWriteTextFormat* f, DWRITE_TEXT_ALIGNMENT al) {
         f->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
         if (al == DWRITE_TEXT_ALIGNMENT_LEADING) al = DWRITE_TEXT_ALIGNMENT_TRAILING;
         else if (al == DWRITE_TEXT_ALIGNMENT_TRAILING) al = DWRITE_TEXT_ALIGNMENT_LEADING;
+    } else {
+        // Il formato puo' essere riusato dopo il passaggio dall'arabo a una lingua LTR.
+        f->SetReadingDirection(DWRITE_READING_DIRECTION_LEFT_TO_RIGHT);
     }
     f->SetTextAlignment(al);
 }
