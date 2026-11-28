@@ -36,6 +36,7 @@
 #include "testi.h"
 #include "comodita.h"
 #include "sensori.h"
+#include "pool.h"   // consegna: l'esito del trascinamento fuori dal suo thread
 #include <ole2.h>
 #include <shlobj.h>
 #include <shobjidl.h>
@@ -311,6 +312,10 @@ private:
 
     int scenaVoluta() const {
         const double t = adesso();
+        // Mentre si trascina fuori un oggetto lo scaffale resta com'era, prima di tutto: un volume o una notifica in
+        // quel momento restringevano il notch, e la zona rimasta vuota (alfa zero) lasciava passare il file alla finestra
+        // sotto (R20261128-185858-S1). Aspettano la fine: la notifica conta il suo tempo solo mentre si vede
+        if (trascinoMio) return SCAFFALE;
         if (t < fineVolume) return VOLUME;
         if (t < fineAvviso) return AVVISO;
         if (comodita::timerSuona()) return SUONA;
@@ -517,7 +522,11 @@ private:
         const RECT zona = zonaFile();
         const bool vicino = !abilitato && modoAtt == NORMALE && tasti && PtInRect(&zona, p);
         if (vicino != sondaFile) { sondaFile = vicino; ridisegnare = true; }
-        cliccabile(modoAtt == NORMALE && (vicino || (giu && (sopraVale() || (scena == NOTIFICA && dentro) || scena == SUONA || scena == SCAFFALE || (tasti && dentro)))));
+        // Mentre si trascina fuori un oggetto dello scaffale il notch resta un bersaglio: riportato sul notch, il file
+        // lo trova e il rilascio finisce subito. Prima, col notch acceso, uscito il mouse lo scaffale si chiudeva e il
+        // notch tornava trasparente: il file andava alla finestra sotto, che l'utente non vede, e FluidWin restava
+        // fermo dentro DoDragDrop per tutto il suo Drop (8 s con un bersaglio lento di prova, senza fine con un dialogo)
+        cliccabile(modoAtt == NORMALE && (vicino || trascinoMio || (giu && (sopraVale() || (scena == NOTIFICA && dentro) || scena == SUONA || scena == SCAFFALE || (tasti && dentro)))));
         const int prima = scena;
         bersagli();
         if (scena != prima) ridisegnare = false;   // ci pensa l'animazione
@@ -1155,58 +1164,138 @@ private:
         return -1;
     }
 
-    // trascina fuori un oggetto (o tutti): un trascinamento vero di Windows con i file della shell
-    void trascinaFuori(int i) {
-        tracciaScaffale("uscita: preparazione");
-        std::vector<size_t> quali;
-        if (i == TUTTI) for (size_t k = 0; k < scaffale.size(); k++) quali.push_back(k);
-        else if (i >= 0 && i < (int)scaffale.size()) quali.push_back(i);
-        else return;
+    // ---- trascinamento fuori ----
+    // DoDragDrop chiama il Drop dell'app dove si rilascia, fra processi e senza limite di tempo. Nel thread principale
+    // un'app lenta fermava FluidWin per tutto quel tempo (3 s con un bersaglio di prova lento, voce 198), un'app con un
+    // dialogo per sempre. Ora il trascinamento gira in un thread suo, che vive solo finche' si trascina: riceve i
+    // percorsi (gli oggetti COM nascono e muoiono li'), manda le righe del registro e l'esito con un messaggio, e il
+    // thread principale intanto disegna e risponde come sempre
+    static constexpr UINT WM_USCITA_FINE = WM_APP + 41, WM_USCITA_TRACCIA = WM_APP + 42;
+    struct Uscita { HWND fin = nullptr; DWORD threadUi = 0; std::vector<std::wstring> percorsi; HRESULT r = E_FAIL; DWORD effetto = DROPEFFECT_NONE; bool senzaIngresso = false; };
+    double inizioUscita = 0;   // quando e' partito il trascinamento (il volume arrivato intanto si mostra alla fine)
+
+    // una riga del registro dal thread del trascinamento: la scrive il thread principale (logf non ha un lucchetto).
+    // Viaggia il numero della fase, non un puntatore: un altro programma puo' postare lo stesso messaggio, e il numero
+    // si controlla
+    enum FaseUscita { F_RISOLTI, F_ELENCO, F_DATI, F_ENTRA, F_RILASCIO, F_ANNULLA, F_SENZA, F_QUANTE };
+    static constexpr const char* FASI_USCITA[F_QUANTE] = {"uscita: percorsi risolti", "uscita: creazione elenco Shell", "uscita: oggetto dati Shell",
+                                                          "uscita: entra DoDragDrop", "OLE: rilascio", "OLE: annullamento",
+                                                          "uscita: ingresso non condiviso, trascinamento nel thread principale"};
+    static void tracciaDa(HWND fin, FaseUscita fase, unsigned long esito = 0) {
+        if (registroScaffale) PostMessageW(fin, WM_USCITA_TRACCIA, (WPARAM)fase, (LPARAM)esito);
+    }
+
+    struct Fonte : IDropSource {
+        HWND fin = nullptr;
+        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** p) override { if (r == IID_IUnknown || r == IID_IDropSource) { *p = this; return S_OK; } *p = nullptr; return E_NOINTERFACE; }
+        ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+        ULONG STDMETHODCALLTYPE Release() override { return 1; }
+        HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL esc, DWORD k) override {
+            // (solo lo stato di OLE: il thread lo condivide con quello principale, vedi eseguiUscita. Il tasto fisico,
+            // GetAsyncKeyState, non serve e sbaglierebbe: da' 0 anche con una finestra da amministratore in primo piano,
+            // e il file partiva col tasto ancora premuto, R20261128-185858-S2 e R20261128-190656)
+            if (esc || !(k & MK_LBUTTON)) tracciaDa(fin, esc ? F_ANNULLA : F_RILASCIO);
+            return esc ? DRAGDROP_S_CANCEL : !(k & MK_LBUTTON) ? DRAGDROP_S_DROP : S_OK;
+        }
+        HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
+    };
+
+    // il trascinamento vero, con i file della shell (nel thread del trascinamento; nel principale solo se quello non parte)
+    static void eseguiUscita(Uscita& u) {
+        const HRESULT ole = OleInitialize(nullptr);
         std::vector<PIDLIST_ABSOLUTE> id;
-        for (size_t k : quali) { PIDLIST_ABSOLUTE p = nullptr; if (SUCCEEDED(SHParseDisplayName(scaffale[k].percorso.c_str(), nullptr, &p, 0, nullptr)) && p) id.push_back(p); }
+        for (const auto& s : u.percorsi) { PIDLIST_ABSOLUTE p = nullptr; if (SUCCEEDED(SHParseDisplayName(s.c_str(), nullptr, &p, 0, nullptr)) && p) id.push_back(p); }
         IShellItemArray* arr = nullptr; IDataObject* dati = nullptr;
-        tracciaScaffale("uscita: percorsi risolti", (unsigned long)id.size());
+        tracciaDa(u.fin, F_RISOLTI, (unsigned long)id.size());
         HRESULT hr = E_FAIL;
-        if (!id.empty() && id.size() == quali.size()) {
+        if (!id.empty() && id.size() == u.percorsi.size()) {
             hr = SHCreateShellItemArrayFromIDLists((UINT)id.size(), (PCIDLIST_ABSOLUTE_ARRAY)id.data(), &arr);
-            tracciaScaffale("uscita: creazione elenco Shell", (unsigned long)hr);
+            tracciaDa(u.fin, F_ELENCO, (unsigned long)hr);
             if (SUCCEEDED(hr) && arr) {
                 hr = arr->BindToHandler(nullptr, BHID_DataObject, IID_PPV_ARGS(&dati));
-                tracciaScaffale("uscita: oggetto dati Shell", (unsigned long)hr);
+                tracciaDa(u.fin, F_DATI, (unsigned long)hr);
             }
         }
         if (SUCCEEDED(hr) && dati) {
-            trascinoMio = true;
-            DWORD effetto = DROPEFFECT_NONE;
-            tracciaScaffale("uscita: entra DoDragDrop");
-            const HRESULT r = DoDragDrop(dati, &fonte, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &effetto);
-            tracciaScaffale("uscita: ritorno DoDragDrop", (unsigned long)r);
-            tracciaScaffale("uscita: effetto", effetto);
-            trascinoMio = false;
-            if (r == DRAGDROP_S_DROP && effetto != DROPEFFECT_NONE) {   // arrivato: esce dallo scaffale (nel dubbio resta)
-                for (auto it = quali.rbegin(); it != quali.rend(); ++it) { if (scaffale[*it].b) scaffale[*it].b->Release(); scaffale.erase(scaffale.begin() + *it); }
-                // le voci che ora entrano fra le visibili prendono la miniatura qui, fuori dal disegno (fra BeginDraw ed
-                // EndDraw un provider lento fermava il notch, R20261121-123420-S4)
-                for (size_t i = 0; i < scaffale.size() && i < (size_t)MAX_VISTI; i++) if (!scaffale[i].provata) miniatura(scaffale[i]);
+            Fonte fonte; fonte.fin = u.fin;
+            // Stato dei tasti e cattura del mouse sono per thread: la pressione l'ha ricevuta il thread principale. Per
+            // la durata del trascinamento questo thread condivide il suo ingresso, come se fosse lui (poi si stacca)
+            const DWORD io = GetCurrentThreadId();
+            const bool altroThread = u.threadUi && u.threadUi != io;
+            const bool attaccato = altroThread && AttachThreadInput(io, u.threadUi, TRUE);
+            if (altroThread && !attaccato) {
+                // Senza l'ingresso condiviso OLE non vedrebbe il rilascio (il trascinamento restava aperto, provato):
+                // niente trascinamento qui, lo fa il thread principale come nella 1.4.0 (vedi fineUscita)
+                u.senzaIngresso = true;
+                tracciaDa(u.fin, F_SENZA);
+            } else {
+                tracciaDa(u.fin, F_ENTRA, attaccato ? 1 : 0);
+                u.r = DoDragDrop(dati, &fonte, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK, &u.effetto);
+                if (attaccato) AttachThreadInput(io, u.threadUi, FALSE);
             }
             dati->Release();
         }
         if (arr) arr->Release();
         for (auto p : id) CoTaskMemFree(p);
+        if (SUCCEEDED(ole)) OleUninitialize();
+    }
+
+    static DWORD WINAPI threadUscita(LPVOID p) {
+        Uscita* u = (Uscita*)p;
+        eseguiUscita(*u);
+        // L'esito deve arrivare: fino ad allora trascinoMio tiene lo scaffale aperto. Coda piena o memoria finita per un
+        // momento: si riprova finche' la finestra c'e' (sparita: FluidWin si chiude), come threadSottofondo del dock
+        for (int i = 0; !consegna::posta(u->fin, WM_USCITA_FINE, 0, u); i++) {
+            if (!IsWindow(u->fin)) { delete u; break; }
+            Sleep(i < 10 ? 100 : 500);
+        }
+        return 0;
+    }
+
+    // trascina fuori un oggetto (o tutti)
+    void trascinaFuori(int i) {
+        if (trascinoMio) return;   // (uno alla volta)
+        tracciaScaffale("uscita: preparazione");
+        auto* u = new Uscita;
+        u->fin = fin; u->threadUi = GetCurrentThreadId();
+        if (i == TUTTI) for (const auto& o : scaffale) u->percorsi.push_back(o.percorso);
+        else if (i >= 0 && i < (int)scaffale.size()) u->percorsi.push_back(scaffale[i].percorso);
+        else { delete u; return; }
+        trascinoMio = true;   // lo scaffale resta aperto e bersaglio finche' non arriva l'esito (vedi cliccabile)
+        inizioUscita = adesso();
+        bersagli();
+        if (HANDLE t = CreateThread(nullptr, 0, threadUscita, u, 0, nullptr)) { CloseHandle(t); return; }
+        tracciaScaffale("uscita: thread non partito, trascinamento qui");
+        eseguiUscita(*u);
+        fineUscita(u);
+    }
+
+    // esito del trascinamento (thread principale): i file arrivati escono dallo scaffale, per percorso (nel dubbio
+    // restano)
+    void fineUscita(Uscita* u) {
+        // il thread non ha potuto condividere l'ingresso: il trascinamento si fa qui (il tasto e' ancora giu')
+        if (u->senzaIngresso) { u->senzaIngresso = false; u->threadUi = GetCurrentThreadId(); eseguiUscita(*u); }
+        tracciaScaffale("uscita: ritorno DoDragDrop", (unsigned long)u->r);
+        tracciaScaffale("uscita: effetto", u->effetto);
+        trascinoMio = false;
+        // un volume arrivato durante il trascinamento non si e' visto (lo scaffale ha la precedenza): si mostra ora per
+        // il suo tempo intero (R20261128-190656-S3)
+        if (fineVolume > inizioUscita) fineVolume = adesso() + 1.4;
+        if (u->r == DRAGDROP_S_DROP && u->effetto != DROPEFFECT_NONE) {
+            for (size_t k = scaffale.size(); k-- > 0;) {
+                const bool uscito = std::any_of(u->percorsi.begin(), u->percorsi.end(), [&](const std::wstring& p) { return !_wcsicmp(p.c_str(), scaffale[k].percorso.c_str()); });
+                if (!uscito) continue;
+                if (scaffale[k].b) scaffale[k].b->Release();
+                scaffale.erase(scaffale.begin() + (std::ptrdiff_t)k);
+            }
+            // le voci che ora entrano fra le visibili prendono la miniatura qui, fuori dal disegno (fra BeginDraw ed
+            // EndDraw un provider lento fermava il notch, R20261121-123420-S4)
+            for (size_t k = 0; k < scaffale.size() && k < (size_t)MAX_VISTI; k++) if (!scaffale[k].provata) miniatura(scaffale[k]);
+        }
+        delete u;
         bersagli(); ridisegna();
         tracciaScaffale("uscita: fine");
     }
-
-    struct Fonte : IDropSource {
-        HRESULT STDMETHODCALLTYPE QueryInterface(REFIID r, void** p) override { if (r == IID_IUnknown || r == IID_IDropSource) { *p = this; return S_OK; } *p = nullptr; return E_NOINTERFACE; }
-        ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
-        ULONG STDMETHODCALLTYPE Release() override { return 1; }
-        HRESULT STDMETHODCALLTYPE QueryContinueDrag(BOOL esc, DWORD k) override {
-            if (esc || !(k & MK_LBUTTON)) tracciaScaffale(esc ? "OLE: annullamento" : "OLE: rilascio");
-            return esc ? DRAGDROP_S_CANCEL : !(k & MK_LBUTTON) ? DRAGDROP_S_DROP : S_OK;
-        }
-        HRESULT STDMETHODCALLTYPE GiveFeedback(DWORD) override { return DRAGDROP_S_USEDEFAULTCURSORS; }
-    } fonte;
 
     // segno nel notch a riposo: un vassoio con il numero dei file
     void segnoScaffale(float cx, float cy, float a) {
@@ -1492,6 +1581,9 @@ private:
                 return 0;
             case WM_LBUTTONUP: if (n) { const bool premuto = n->premutoS != -1 || n->scena != SCAFFALE; n->premutoS = -1; if (premuto) n->clicca((short)LOWORD(l), (short)HIWORD(l) - (int)n->scesa(n->scena)); } return 0;
             case WM_CLOSE: return 0;
+            // dal thread del trascinamento fuori: una riga del registro, poi l'esito (solo se consegnato davvero)
+            case WM_USCITA_TRACCIA: if (w < F_QUANTE) tracciaScaffale(FASI_USCITA[w], (unsigned long)l); return 0;
+            case WM_USCITA_FINE: if (n && consegna::riprendi(h, m, (const void*)l)) n->fineUscita((Uscita*)l); return 0;
         }
         return DefWindowProcW(h, m, w, l);
     }
