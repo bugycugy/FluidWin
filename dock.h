@@ -1257,9 +1257,10 @@ private:
     // Divisione gelatinosa Liquid Glass per dock lunghi: oltre sogliaSplitDock (px a 100% DPI) il centro di controllo
     // si stacca dal dock in 6 passaggi invece di stirarsi su tutta la larghezza del dock.
     bool centroSeparato = false;
-    float sogliaSplitDock = 520.0f;
+    float sogliaSplitDock = 564.0f;
     float larghezzaIdealeCentro = 356.0f;
-    float staccoCentroSeparato = 34.0f;
+    float staccoCentroSeparato = 52.0f;
+    float velocitaSplitCentro = 1.35f;
     vetroliquido::Ottica otticaLiquida{};
     vetroliquido::CostantiGpu ultimeCostantiLiquide{};
     POINT origineScenaLiquida{};
@@ -1274,13 +1275,14 @@ private:
         };
         leggiMillesimi(L"SogliaSplit", sogliaSplitDock, 260.0f, 1600.0f);
         leggiMillesimi(L"LarghezzaCentro", larghezzaIdealeCentro, 310.0f, 520.0f);
-        leggiMillesimi(L"StaccoCentro", staccoCentroSeparato, 12.0f, 64.0f);
+        leggiMillesimi(L"StaccoCentro", staccoCentroSeparato, 12.0f, 96.0f);
+        leggiMillesimi(L"VelocitaSplit", velocitaSplitCentro, 0.20f, 3.0f);
         leggiMillesimi(L"Spessore", otticaLiquida.spessore, 8.0f, 140.0f);
         leggiMillesimi(L"Bezel", otticaLiquida.bezel, 6.0f, 70.0f);
         leggiMillesimi(L"IOR", otticaLiquida.ior, 1.05f, 2.95f);
         leggiMillesimi(L"Dispersione", otticaLiquida.dispersione, 0.0f, 0.25f);
         leggiMillesimi(L"Speculare", otticaLiquida.speculare, 0.0f, 1.5f);
-        leggiMillesimi(L"Viscosita", otticaLiquida.viscosita, 0.4f, 1.8f);
+        leggiMillesimi(L"Viscosita", otticaLiquida.viscosita, 0.4f, 2.4f);
     }
 
     float lunghezzaBaseDock() const {
@@ -1288,8 +1290,12 @@ private:
         return verticale() ? float(baseVetroCentro.bottom - baseVetroCentro.top)
                            : float(baseVetroCentro.right - baseVetroCentro.left);
     }
-    double durataAperturaCentro() const { return !centroDalDock ? 0.25 : (centroSeparato ? 0.58 : 0.42); }
-    double durataChiusuraCentro() const { return (centroDalDock && centroSeparato) ? 0.34 : 0.17; }
+    double durataAperturaCentro() const {
+        return !centroDalDock ? 0.25 : (centroSeparato ? (0.58 / std::max(0.2, double(velocitaSplitCentro))) : 0.42);
+    }
+    double durataChiusuraCentro() const {
+        return (centroDalDock && centroSeparato) ? (0.34 / std::max(0.2, double(velocitaSplitCentro))) : 0.17;
+    }
 
     void applicaVetroCentro() {
         if (IsRectEmpty(&baseVetroCentro)) return;

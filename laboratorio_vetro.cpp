@@ -99,12 +99,12 @@ struct AppLab {
     int sfondoW = 0, sfondoH = 0;
     bool sfondoSporco = true;
 
-    // Parametri simulazione e taratura
-    float numIconeF = 12.0f;
-    float sogliaSplit = 520.0f;
+    // Parametri simulazione e taratura (predefiniti scelti dall'utente)
+    float numIconeF = 10.0f;
+    float sogliaSplit = 564.0f;
     float larghezzaCentro = 356.0f;
-    float staccoCentro = 26.0f;
-    float velocitaAnim = 1.0f;
+    float staccoCentro = 52.0f;
+    float velocitaAnim = 1.35f;
     float sfocatura = 18.0f;
     float opacitaTinta = 28.0f;
     float luceBordo = 65.0f;
@@ -135,11 +135,11 @@ struct AppLab {
     float mouseX = -1000.0f, mouseY = -1000.0f;
 
     void impostaPredefiniti() {
-        numIconeF = 12.0f;
-        sogliaSplit = 520.0f;
+        numIconeF = 10.0f;
+        sogliaSplit = 564.0f;
         larghezzaCentro = 356.0f;
-        staccoCentro = 34.0f;
-        velocitaAnim = 1.0f;
+        staccoCentro = 52.0f;
+        velocitaAnim = 1.35f;
         sfocatura = 18.0f;
         opacitaTinta = 28.0f;
         luceBordo = 65.0f;
@@ -154,15 +154,18 @@ struct AppLab {
                 dest = std::clamp(float(int(val)) / 1000.0f, minV, maxV);
             }
         };
+        leggi(L"AppDockLab", numIconeF, 4.0f, 22.0f);
         leggi(L"SogliaSplit", sogliaSplit, 260.0f, 1600.0f);
         leggi(L"LarghezzaCentro", larghezzaCentro, 310.0f, 520.0f);
-        leggi(L"StaccoCentro", staccoCentro, 12.0f, 64.0f);
+        leggi(L"StaccoCentro", staccoCentro, 12.0f, 96.0f);
+        leggi(L"VelocitaSplit", velocitaAnim, 0.20f, 2.50f);
         leggi(L"Spessore", ottica.spessore, 8.0f, 140.0f);
         leggi(L"Bezel", ottica.bezel, 6.0f, 70.0f);
         leggi(L"IOR", ottica.ior, 1.05f, 2.95f);
         leggi(L"Dispersione", ottica.dispersione, 0.0f, 0.25f);
         leggi(L"Speculare", ottica.speculare, 0.0f, 1.5f);
-        leggi(L"Viscosita", ottica.viscosita, 0.4f, 1.8f);
+        leggi(L"Viscosita", ottica.viscosita, 0.4f, 2.4f);
+        leggi(L"SfocaturaLab", sfocatura, 0.0f, 36.0f);
     }
 
     void salvaSuRegistro() {
@@ -173,15 +176,18 @@ struct AppLab {
             const DWORD m = DWORD(int(std::lround(v * 1000.0f)));
             RegSetValueExW(k, nome, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&m), sizeof(m));
         };
+        scrivi(L"AppDockLab", numIconeF);
         scrivi(L"SogliaSplit", sogliaSplit);
         scrivi(L"LarghezzaCentro", larghezzaCentro);
         scrivi(L"StaccoCentro", staccoCentro);
+        scrivi(L"VelocitaSplit", velocitaAnim);
         scrivi(L"Spessore", ottica.spessore);
         scrivi(L"Bezel", ottica.bezel);
         scrivi(L"IOR", ottica.ior);
         scrivi(L"Dispersione", ottica.dispersione);
         scrivi(L"Speculare", ottica.speculare);
         scrivi(L"Viscosita", ottica.viscosita);
+        scrivi(L"SfocaturaLab", sfocatura);
         RegCloseKey(k);
         tMessaggioSalvataggio = oraSecondi();
         testoSalvataggio = L"Salvato in HKCU\\Software\\FluidWin\\LaboratorioVetro!";
@@ -192,14 +198,14 @@ struct AppLab {
             {L"App nel dock",        L"",   &numIconeF,          4.0f,   22.0f,  0, {}},
             {L"Soglia divisione",    L" px",&sogliaSplit,       300.0f, 1100.0f, 0, {}},
             {L"Larghezza Centro",    L" px",&larghezzaCentro,   320.0f,  480.0f, 0, {}},
-            {L"Stacco finale",       L" px",&staccoCentro,       14.0f,   52.0f, 0, {}},
-            {L"Velocità animazione", L"x",  &velocitaAnim,        0.20f,   2.00f,2, {}},
+            {L"Stacco finale",       L" px",&staccoCentro,       14.0f,   80.0f, 0, {}},
+            {L"Velocità animazione", L"x",  &velocitaAnim,        0.20f,   2.20f,2, {}},
             {L"Rifrazione (IOR)",    L"",   &ottica.ior,          1.10f,   2.60f,2, {}},
-            {L"Corona curva (Bezel)",L" px",&ottica.bezel,        8.0f,   56.0f, 0, {}},
-            {L"Spessore lente",      L" px",&ottica.spessore,    12.0f,  110.0f, 0, {}},
+            {L"Corona curva (Bezel)",L" px",&ottica.bezel,        6.0f,   56.0f, 0, {}},
+            {L"Spessore lente",      L" px",&ottica.spessore,    12.0f,  120.0f, 0, {}},
             {L"Dispersione RGB",     L"",   &ottica.dispersione,  0.00f,   0.14f,3, {}},
             {L"Riflesso speculare",  L"",   &ottica.speculare,    0.00f,   1.20f,2, {}},
-            {L"Viscosità goccia",    L"",   &ottica.viscosita,    0.50f,   1.60f,2, {}},
+            {L"Viscosità goccia",    L"",   &ottica.viscosita,    0.50f,   2.20f,2, {}},
             {L"Sfocatura interna",   L" px",&sfocatura,           0.0f,   30.0f, 0, {}},
         };
     }
@@ -1185,21 +1191,34 @@ static int eseguiEsportazioneHeadless(HINSTANCE inst, const wchar_t* percorsoOut
     if (FAILED(app.dev->CreateTexture2D(&td, nullptr, &staging))) return 3;
 
     std::vector<UINT> tavola(size_t(totW) * size_t(totH), 0xFF101420u);
-    static const double FASI[6] = {0.00, 0.15, 0.34, 0.58, 0.78, 1.00};
-    static const wchar_t* TITOLI_FASE[6] = {
+    // In modalita' zoom-75% ispezioniamo 6 fotogrammi ravvicinati proprio a cavallo dello stacco (70% -> 84%)!
+    const bool zoomStacco = (std::wcsstr(percorsoOut, L"zoom75") != nullptr);
+    static const double FASI_NORM[6] = {0.00, 0.15, 0.34, 0.58, 0.77, 1.00};
+    static const double FASI_ZOOM[6] = {0.69, 0.735, 0.748, 0.753, 0.775, 0.83};
+    static const wchar_t* TITOLI_NORM[6] = {
         L"① Stato normale del dock (p = 0%)",
         L"② Il dock inizia ad allungarsi verso l'alto (p = 15%)",
         L"③ Spalle piegate gelatinose, Centro non ancora visibile (p = 34%)",
         L"④ Collo viscoso a clessidra, il Centro inizia a vedersi (p = 58%)",
-        L"⑤ Stacco con effetto goccia pendente (p = 78%)",
+        L"⑤ Stacco graduale con goccia sottile (p = 77%)",
         L"⑥ Due finestre Liquid Glass separate e nitide (p = 100%)"
+    };
+    static const wchar_t* TITOLI_ZOOM[6] = {
+        L"p = 69.0% • Il collo si assottiglia in un filo",
+        L"p = 73.5% • Filo gelatinoso teso al centro",
+        L"p = 74.8% • Ultimo istante prima dello stacco",
+        L"p = 75.3% • Subito dopo (+1 frame: zero snap!)",
+        L"p = 77.5% • Due piccole puntine affusolate",
+        L"p = 83.0% • Rientro morbido per tensione sup."
     };
 
     for (int f = 0; f < 6; ++f) {
-        const LONG dW = 640, dH = 58;
-        const LONG dL = (cellW - dW) / 2, dB = cellH - 28, dT = dB - dH;
+        const double pQui = zoomStacco ? FASI_ZOOM[f] : FASI_NORM[f];
+        const wchar_t* titQui = zoomStacco ? TITOLI_ZOOM[f] : TITOLI_NORM[f];
+        const LONG dW = 626, dH = 60;
+        const LONG dL = (cellW - dW) / 2, dB = cellH - 26, dT = dB - dH;
         const RECT dockR{dL, dT, dL + dW, dB};
-        const LONG cW = 356, cH = 376, stacco = 34;
+        const LONG cW = 356, cH = 368, stacco = 52;
         const LONG cB = dT - stacco, cL = (cellW - cW) / 2;
         const RECT centroR{cL, cB - cH, cL + cW, cB};
 
@@ -1213,14 +1232,14 @@ static int eseguiEsportazioneHeadless(HINSTANCE inst, const wchar_t* percorsoOut
         scena.dpi = 1.0f;
         scena.lato = 0;
         scena.dividi = true;
-        scena.progresso = float(FASI[f]);
+        scena.progresso = float(pQui);
         scena.dock = dockR;
         scena.centro = centroR;
         scena.raggioDock = 18.0f;
         scena.raggioCentro = 22.0f;
         scena.tinta = D2D1::ColorF(0.11f, 0.12f, 0.15f, 1.0f);
         scena.opacitaTinta = 0.28f;
-        scena.luceBordo = 0.68f;
+        scena.luceBordo = 0.65f;
         scena.sfocatura = 18.0f;
         scena.soloShader = true;
         scena.ottica = app.ottica;
@@ -1230,19 +1249,26 @@ static int eseguiEsportazioneHeadless(HINSTANCE inst, const wchar_t* percorsoOut
 
         app.dc->SetTarget(app.targetD2D.Get());
         app.dc->BeginDraw();
+        if (zoomStacco) {
+            // Ingrandisce 2.8x proprio la zona del filo / goccia tra le due finestre!
+            const D2D1_POINT_2F centroZoom{float(cellW) * 0.5f, float(dT - 20)};
+            app.dc->SetTransform(D2D1::Matrix3x2F::Scale(2.8f, 2.8f, centroZoom) *
+                                 D2D1::Matrix3x2F::Translation(0.0f, -120.0f));
+        }
         app.dc->DrawBitmap(app.bmpSfondo.Get(), D2D1::RectF(0, 0, float(cellW), float(cellH)));
         app.dc->DrawBitmap(app.bmpLenteCopia.Get(), D2D1::RectF(0, 0, float(cellW), float(cellH)),
                            1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1::RectF(0, 0, float(cellW), float(cellH)));
         app.disegnaIconeSim(dockR);
-        if (FASI[f] > 0.01) {
+        if (pQui > 0.01 && !zoomStacco) {
             const D2D1_RECT_F b = vetroliquido::rettangoloBolla(cost);
-            app.disegnaContenutoCentroSim(centroR, {b.left + 2, b.top + 2, b.right - 2, b.bottom - 2}, true, FASI[f]);
+            app.disegnaContenutoCentroSim(centroR, {b.left + 2, b.top + 2, b.right - 2, b.bottom - 2}, true, pQui);
         }
+        app.dc->SetTransform(D2D1::Matrix3x2F::Identity());
         // Etichetta in alto della cella
-        app.pennello->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.11f, 0.82f));
+        app.pennello->SetColor(D2D1::ColorF(0.05f, 0.07f, 0.11f, 0.86f));
         app.dc->FillRoundedRectangle({{14, 12, float(cellW - 14), 44}, 10, 10}, app.pennello.Get());
         app.pennello->SetColor(D2D1::ColorF(1, 1, 1, 0.96f));
-        app.dc->DrawText(TITOLI_FASE[f], UINT32(std::wcslen(TITOLI_FASE[f])), app.fmtTitolo.Get(),
+        app.dc->DrawText(titQui, UINT32(std::wcslen(titQui)), app.fmtTitolo.Get(),
                          {26, 17, float(cellW - 20), 42}, app.pennello.Get());
         app.dc->EndDraw();
 

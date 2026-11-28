@@ -22,16 +22,16 @@ namespace vetroliquido {
 
 using Microsoft::WRL::ComPtr;
 
-// Parametri ottici e fisici della lente Liquid Glass (tarabili anche dal laboratorio).
+// Parametri ottici e fisici della lente Liquid Glass (valori predefiniti scelti dall'utente nel laboratorio).
 struct Ottica {
-    float spessore = 46.0f;       // spessore virtuale della lente (px a 100% DPI)
-    float bezel = 26.0f;          // larghezza della corona curva ai bordi (px a 100% DPI)
+    float spessore = 87.0f;       // spessore virtuale della lente (px a 100% DPI)
+    float bezel = 15.0f;          // larghezza della corona curva ai bordi (px a 100% DPI)
     float ior = 1.85f;            // indice di rifrazione (legge di Snell)
-    float dispersione = 0.045f;   // separazione cromatica prismatica R/B sui bordi curvi
-    float speculare = 0.62f;      // intensita' del riflesso speculare sulle normali SDF
+    float dispersione = 0.053f;   // separazione cromatica prismatica R/B sui bordi curvi
+    float speculare = 0.49f;      // intensita' del riflesso speculare sulle normali SDF
     float ombraInterna = 0.22f;   // scurimento morbido di spessore vicino al bordo
     float ombraEsterna = 0.26f;   // ombra portata morbida all'esterno della sagoma
-    float viscosita = 1.0f;       // scala la morbidezza del collo a clessidra e della goccia
+    float viscosita = 1.60f;      // morbidezza/elasticita' del collo a clessidra e del filo a goccia
 };
 
 // Descrizione geometrica completa di un fotogramma (in coordinate locali 0..W, 0..H della finestra del vetro).
@@ -53,15 +53,16 @@ struct Scena {
     Ottica ottica{};
 };
 
-// Costanti allineate a 16 byte per il Pixel Shader HLSL.
+// Costanti allineate a 16 byte (12 x float4 = 192 byte) per il Pixel Shader HLSL.
 struct alignas(16) CostantiGpu {
-    float risW, risH, dpi, modalita;           // modalita: 0 = singolo/unito, 1 = split con ponte, 2 = split con goccia/separato
+    float risW, risH, dpi, modalita;           // modalita: 0 = singolo/unito, 1 = divisione continua a filamento/goccia
     float dockCx, dockCy, dockHw, dockHh;      // centro e mezze dimensioni del dock
     float bollaCx, bollaCy, bollaHw, bollaHh;  // centro e mezze dimensioni della bolla superiore (centro di controllo)
-    float ponteAx, ponteAy, ponteBx, ponteBy;  // estremi del collo viscoso o della goccia pendente
-    float raggioDock, raggioBolla, raggioPonte, kUnioneDB;
-    float kUnionePonte, meniscoX, meniscoY, meniscoR;
-    float kMenisco, spessore, bezel, ior;
+    float topAx, topAy, topBx, topBy;          // segmento conico superiore (attaccato al fondo del Centro)
+    float botAx, botAy, botBx, botBy;          // segmento conico inferiore (attaccato al tetto del Dock)
+    float raggioDock, raggioBolla, topRa, topRb;
+    float botRa, botRb, kTop, kBot;
+    float kFilo, spessore, bezel, ior;
     float dispersione, speculare, ombraInt, ombraEst;
     float tintaR, tintaG, tintaB, opacitaTinta;
     float luceBordo, sfocatura, haSfondo, soloShader;
@@ -182,12 +183,12 @@ inline CostantiGpu calcolaFotogramma(const Scena& s) {
     const float nCentroBotF = std::max(hDock + 8.0f * d, (cBordoVicino - baseEsterna) * segnoN);
     const float nCentroTopF = nCentroBotF + hCentroF;
 
-    const float visc = std::clamp(s.ottica.viscosita, 0.4f, 1.8f);
+    const float visc = std::clamp(s.ottica.viscosita, 0.4f, 2.4f);
+    const float vNorm = visc / 1.60f;   // calibrato al pixel sul valore di riferimento 1.60 scelto dall'utente
 
-    // Trazione elastica del tetto del dock mentre la bolla tira verso l'alto, seguita da morbido rilascio allo snap (p ~ 0.75)
-    const float trazioneDock = std::sin(clamp01((p - 0.12f) / 0.63f) * 3.14159265f) * (3.5f * d * visc) * (1.0f - liscio(0.73f, 0.80f, p));
-    const float rimbalzoDock = (p > 0.75f) ? -std::sin((p - 0.75f) / 0.25f * 3.14159265f * 2.0f) * std::exp(-(p - 0.75f) * 14.0f) * (2.5f * d) : 0.0f;
-    const float hDockAtt = std::max(4.0f, hDock + trazioneDock + rimbalzoDock);
+    // Trazione elastica C^2-continua del tetto del dock (nessuno scalino a p = 0.75!)
+    const float ondaTrazione = liscio(0.10f, 0.55f, p) * (1.0f - piuLiscio(0.66f, 0.90f, p));
+    const float hDockAtt = std::max(4.0f, hDock + (3.2f * d * vNorm) * ondaTrazione);
 
     float dCx = 0, dCy = 0;
     daTN(tDockC, hDockAtt * 0.5f, dCx, dCy);
@@ -195,35 +196,26 @@ inline CostantiGpu calcolaFotogramma(const Scena& s) {
     c.dockHw = (vert ? hDockAtt : wDock) * 0.5f;
     c.dockHh = (vert ? wDock : hDockAtt) * 0.5f;
 
-    // Evoluzione dei 6 passaggi della bolla superiore B(p):
+    // Evoluzione continua C^2 dei 6 passaggi della bolla superiore B(p) (zero salti discreti!):
     //  [0.00..0.20] Passaggio 2: si allunga verso l'alto restando larga quasi quanto il dock
     //  [0.20..0.42] Passaggio 3: stringe i fianchi formando le spalle piegate, ancora immersa sotto
-    //  [0.42..0.75] Passaggio 4: sale verso la quota finale, unita dal collo viscoso a clessidra
-    //  [0.75..0.88] Passaggio 5: rottura del collo! Resta la puntina a goccia sotto il Centro
-    //  [0.88..1.00] Passaggio 6: goccia riassorbita, due finestre separate pulite
+    //  [0.42..0.75] Passaggio 4: sale aprendo il varco; il collo a clessidra si stira in un filo sottilissimo
+    //  [0.75..0.90] Passaggio 5: pinch-off naturale del filo! Due piccole puntine affusolate si separano e rientrano
+    //  [0.90..1.00] Passaggio 6: puntine riassorbite, due finestre separate alla distanza finale
     const float kLarghezza = piuLiscio(0.16f, 0.52f, p);
     const float wBolla = mixf(wDock, wCentroF, kLarghezza);
     const float tBolla = mixf(tDockC, tCentroF, piuLiscio(0.14f, 0.58f, p));
 
-    // Quota superiore della bolla: parte subito morbida gia' nel passaggio 2
-    const float kTop = 1.0f - std::pow(1.0f - p, 2.25f);
-    // Leggerissimo overshoot elastico dopo lo stacco della goccia
-    const float guizzoStacco = (p > 0.75f) ? std::sin((p - 0.75f) / 0.25f * 3.14159265f) * (2.5f * d) * (1.0f - p) * 4.0f : 0.0f;
-    const float nTop = mixf(hDock, nCentroTopF, kTop) + guizzoStacco;
+    // Quota superiore e inferiore della bolla: uniche curve lisce su tutto [0, 1]
+    const float kTop = 1.0f - std::pow(1.0f - p, 2.20f);
+    const float nTop = mixf(hDock, nCentroTopF, kTop);
 
-    // Quota inferiore della bolla:
-    //  - Passaggio 2 (0.00..0.20): ancorata alla base mentre il corpo si allunga verso l'alto
-    //  - Passaggio 3 (0.20..0.42): sale nel corpo del dock piegando i fianchi (spalle gelatinose)
-    //  - Passaggio 4 (0.42..0.75): emerge nettamente sopra il dock aprendo un bel varco per il collo a clessidra!
-    float nBot = 0.0f;
-    if (p < 0.40f) {
-        nBot = mixf(0.0f, std::max(0.0f, hDock - 6.0f * d), liscio(0.18f, 0.40f, p));
-    } else {
-        // Piccola apertura extra durante la clessidra (p ~ 0.58) per esaltare le due anse laterali a "C" prima dell'assestamento
-        const float arcoClessidra = std::sin(clamp01((p - 0.40f) / 0.45f) * 3.14159265f) * (10.0f * d);
-        nBot = mixf(std::max(0.0f, hDock - 6.0f * d), nCentroBotF, piuLiscio(0.40f, 0.66f, p)) + arcoClessidra;
-    }
-    nBot += guizzoStacco * 0.6f;
+    const float staccoFinale = std::max(8.0f * d, nCentroBotF - hDock);
+    const float kEmersione = piuLiscio(0.16f, 0.43f, p);
+    // La bolla emerge formando la clessidra (~21 px a p=0.58), arriva a ~30 px allo stacco (p=0.75) e poi
+    // completa la salita fino allo stacco finale (es. 52 px) mentre le due gocce rientrano per tensione superficiale!
+    const float kVarco = 0.45f * liscio(0.36f, 0.68f, p) + 0.55f * piuLiscio(0.60f, 0.99f, p);
+    const float nBot = hDock * kEmersione + staccoFinale * kVarco;
     const float hBolla = std::max(14.0f * d, nTop - nBot);
 
     float bCx = 0, bCy = 0;
@@ -232,79 +224,78 @@ inline CostantiGpu calcolaFotogramma(const Scena& s) {
     c.bollaHw = (vert ? hBolla : wBolla) * 0.5f;
     c.bollaHh = (vert ? wBolla : hBolla) * 0.5f;
 
-    const float pSnap = 0.75f;
-    if (p < pSnap) {
-        // Passaggi 2, 3 e 4: fusione continua + collo a clessidra (uPonteA = centro del collo, uPonteB = mezze dimensioni)
-        c.modalita = 1.0f;
-        // Raccordo diretto Dock-Bolla: crea le spalle morbide nel passaggio 3, poi lascia posto al collo centrale nel passaggio 4
-        c.kUnioneDB = (24.0f * d * visc) * liscio(0.04f, 0.22f, p) * (1.0f - liscio(0.36f, 0.50f, p));
+    // Modello continuo unificato di filamento capillare & pinch-off (modalita = 1 su tutto p > 0):
+    // Due semiconi concavi opposti che formano la clessidra carnosa (p ~ 0.55), si stirano in un filo gelatinoso
+    // visibile (p ~ 0.72..0.748), diventano tangenti esattamente a p = 0.750 (indipendentemente dallo stacco!)
+    // e si separano lasciando due puntine affusolate proporzionate senza alcuno snap!
+    c.modalita = 1.0f;
 
-        // Collo centrale a box arrotondato: contenuto interamente sopra la meta' del dock (zero sporgenza sotto il fondo!)
-        const float uCollo = clamp01((p - 0.36f) / (pSnap - 0.36f));
-        const float mezzaLargMax = std::min(wCentroF * 0.28f, 76.0f * d);
-        const float mezzaLargMin = 1.6f * d;
-        const float hwCollo = mixf(mezzaLargMax, mezzaLargMin, piuLiscio(0.0f, 1.0f, uCollo));
+    const float kSpalle = (22.0f * d * vNorm) * liscio(0.03f, 0.20f, p) * (1.0f - piuLiscio(0.34f, 0.50f, p));
+    const float attivaCollo = liscio(0.28f, 0.40f, p);
 
-        const float nColloBasso = std::max(14.0f * d, hDockAtt * 0.52f);
-        const float nColloAlto  = std::max(nColloBasso + 4.0f * d, nBot + 18.0f * d);
-        const float hhCollo = (nColloAlto - nColloBasso) * 0.5f;
+    // Assottigliamento progressivo dalla clessidra piena (p=0.36) al filo gelatinoso prima dello stacco (p=0.75):
+    // curva ritardata (esponente 1.45) cosi' a p=0.58 la clessidra e' ancora bella larga e sinuosa!
+    const float uStiro = clamp01((p - 0.36f) / (0.75f - 0.36f));
+    const float curvaBase  = std::pow(uStiro, 1.45f);
+    const float curvaPunta = std::pow(uStiro, 1.30f);
 
-        daTN(mixf(tDockC, tBolla, 0.75f), (nColloBasso + nColloAlto) * 0.5f, c.ponteAx, c.ponteAy);
-        c.ponteBx = vert ? hhCollo : hwCollo;
-        c.ponteBy = vert ? hwCollo : hhCollo;
-        c.raggioPonte = std::min(hwCollo, hhCollo);
-        c.kUnionePonte = mixf(30.0f * d * visc, 14.0f * d * visc, uCollo) * liscio(0.30f, 0.42f, p);
-    } else {
-        // Passaggio 5 (goccia conica pendente dopo la rottura) -> Passaggio 6 (completamente separate)
-        c.modalita = 2.0f;
-        c.kUnioneDB = 0.0f;
-        const float uDopo = clamp01((p - pSnap) / 0.16f);   // 0 allo strappo (p=0.75), 1 riassorbita (p=0.91)
-        const float vivo = 1.0f - piuLiscio(0.0f, 1.0f, uDopo);
+    // Rientro morbido C^2 (polinomio di 5° grado: derivata 1^ e 2^ nulle a p = 0.744!)
+    const float uRientroTop = piuLiscio(0.744f, 0.915f, p);
+    const float uRientroBot = piuLiscio(0.744f, 0.875f, p);
+    const float vivoTop = 1.0f - uRientroTop;
+    const float vivoBot = 1.0f - uRientroBot;
 
-        // Punta a goccia conica sotto il bordo inferiore del Centro (disegno 5!):
-        // base larga dentro il bordo inferiore del Centro che scende a punta verso il dock
-        const float varco = std::max(12.0f * d, nBot - hDockAtt);
-        const float sporgenzaGoccia = std::min(varco * 0.68f, 21.0f * d * visc) * vivo;
-        c.raggioPonte = (2.2f * d) * vivo;                  // raggio della punta inferiore
-        c.kMenisco = (12.5f * d * visc) * vivo;             // raggio della base conica dentro il Centro (riusa slot)
-        c.kUnionePonte = (13.5f * d * visc) * vivo;         // raccordo morbido col fondo del Centro
-        daTN(tBolla, nBot + 5.0f * d, c.ponteAx, c.ponteAy);
-        daTN(tBolla, nBot - sporgenzaGoccia, c.ponteBx, c.ponteBy);
+    const float varco = std::max(0.0f, nBot - hDockAtt);
+    // Identita' di tangenza universale a p = 0.750:
+    // (0.47 + 0.53)*varco - 2.95*d + (topRb + botRb = 3.05*d) = varco + 0.10*d -> distacco continuo al decimo di px!
+    const float sporgTop = std::max(0.0f, 0.47f * varco - 1.48f * d) * vivoTop;
+    const float sporgBot = std::max(0.0f, 0.53f * varco - 1.47f * d) * vivoBot;
 
-        // Piccolo menisco opposto sul tetto del dock appena staccato
-        const float vivoMenisco = 1.0f - piuLiscio(0.0f, 0.72f, uDopo);
-        c.meniscoR = (4.5f * d * visc) * vivoMenisco;
-        daTN(tBolla, hDockAtt + std::min(varco * 0.24f, 6.5f * d * visc) * vivoMenisco, c.meniscoX, c.meniscoY);
-    }
+    const float tAsse = mixf(tDockC, tBolla, liscio(0.25f, 0.60f, p));
+
+    // Semicono superiore: goccia ben visibile ma raccolta e proporzionata sotto il bordo del Centro
+    const float nAncoraTop = nBot + 4.0f * d;
+    const float nPuntaTop  = nBot - sporgTop;
+    daTN(tAsse, nAncoraTop, c.topAx, c.topAy);
+    daTN(tAsse, nPuntaTop,  c.topBx, c.topBy);
+    c.topRa = mixf(48.0f * d * vNorm, 6.4f * d * vNorm, curvaBase) * attivaCollo * vivoTop;
+    c.topRb = mixf(26.0f * d * vNorm, 1.60f * d, curvaPunta) * attivaCollo * vivoTop;
+    c.kTop  = mixf(28.0f * d * vNorm, 14.0f * d * vNorm, curvaBase) * attivaCollo * vivoTop;
+
+    // Semicono inferiore: cuspide concava e appuntita sul tetto del Dock (niente cupola tonda smussata!)
+    const float nAncoraBot = std::max(12.0f * d, hDockAtt - 4.0f * d);
+    const float nPuntaBot  = hDockAtt + sporgBot;
+    daTN(tAsse, nAncoraBot, c.botAx, c.botAy);
+    daTN(tAsse, nPuntaBot,  c.botBx, c.botBy);
+    c.botRa = mixf(48.0f * d * vNorm, 4.8f * d * vNorm, curvaBase) * attivaCollo * vivoBot;
+    c.botRb = mixf(26.0f * d * vNorm, 1.45f * d, curvaPunta) * attivaCollo * vivoBot;
+    c.kBot  = mixf(28.0f * d * vNorm, 10.5f * d * vNorm, curvaBase) * attivaCollo * vivoBot;
+
+    // Fusione centrale tra le due meta': morbida nella clessidra, si spegne gradualmente a zero a p = 0.749
+    const float kColloCentro = mixf(24.0f * d * vNorm, 0.0f, std::pow(clamp01((p - 0.42f) / 0.329f), 1.25f)) * attivaCollo;
+    c.kFilo = std::max(kSpalle, kColloCentro);
 
     return c;
 }
 
-// Stessa SDF valutabile su CPU (per eventuali controlli di regione/hit-test o diagnostica).
+// Stessa SDF valutabile su CPU (identica al Pixel Shader, 100% continua attraverso lo stacco).
 inline float distanzaCpu(float px, float py, const CostantiGpu& c) {
     using namespace mat;
     const float dDock = sdRoundedBox(px - c.dockCx, py - c.dockCy, c.dockHw, c.dockHh, c.raggioDock);
     if (c.modalita < 0.5f) return dDock;
     const float dBolla = sdRoundedBox(px - c.bollaCx, py - c.bollaCy, c.bollaHw, c.bollaHh, c.raggioBolla);
-    if (c.modalita < 1.5f) {
-        float d = smin(dDock, dBolla, c.kUnioneDB);
-        if (c.kUnionePonte > 0.01f) {
-            const float dCollo = sdRoundedBox(px - c.ponteAx, py - c.ponteAy, c.ponteBx, c.ponteBy, c.raggioPonte);
-            d = smin(d, dCollo, c.kUnionePonte);
-        }
-        return d;
-    }
+
     float dTop = dBolla;
-    if (c.kUnionePonte > 0.05f) {
-        const float dGoccia = sdGocciaConica(px, py, c.ponteAx, c.ponteAy, c.ponteBx, c.ponteBy, c.kMenisco, c.raggioPonte);
-        dTop = smin(dTop, dGoccia, c.kUnionePonte);
+    if (c.kTop > 0.02f) {
+        const float dCuspTop = sdGocciaConica(px, py, c.topAx, c.topAy, c.topBx, c.topBy, c.topRa, c.topRb);
+        dTop = smin(dBolla, dCuspTop, c.kTop);
     }
     float dBot = dDock;
-    if (c.meniscoR > 0.05f) {
-        const float dMen = std::hypot(px - c.meniscoX, py - c.meniscoY) - c.meniscoR;
-        dBot = smin(dBot, dMen, c.meniscoR * 2.2f);
+    if (c.kBot > 0.02f) {
+        const float dCuspBot = sdGocciaConica(px, py, c.botAx, c.botAy, c.botBx, c.botBy, c.botRa, c.botRb);
+        dBot = smin(dDock, dCuspBot, c.kBot);
     }
-    return std::min(dTop, dBot);
+    return smin(dTop, dBot, c.kFilo);
 }
 
 // Rettangolo della bolla superiore (in coordinate locali della superficie) per ritagliare e far comparire il contenuto del Centro.
@@ -321,10 +312,11 @@ cbuffer Parametri : register(b0) {
     float2 uRis; float uDpi; float uModalita;
     float2 uDockC; float2 uDockH;
     float2 uBollaC; float2 uBollaH;
-    float2 uPonteA; float2 uPonteB;
-    float uRDock; float uRBolla; float uRPonte; float uKDB;
-    float uKPonte; float2 uMenisco; float uMeniscoR;
-    float uKMenisco; float uSpessore; float uBezel; float uIOR;
+    float2 uTopA; float2 uTopB;
+    float2 uBotA; float2 uBotB;
+    float uRDock; float uRBolla; float uTopRa; float uTopRb;
+    float uBotRa; float uBotRb; float uKTop; float uKBot;
+    float uKFilo; float uSpessore; float uBezel; float uIOR;
     float uDisp; float uSpeculare; float uOmbraInt; float uOmbraEst;
     float3 uTinta; float uOpTinta;
     float uLuceBordo; float uSfocatura; float uHaSfondo; float uSoloShader;
@@ -371,26 +363,20 @@ float sceneSDF(float2 p) {
     if (uModalita < 0.5) return dDock;
 
     float dBolla = sdRoundedBox(p - uBollaC, uBollaH, uRBolla);
-    if (uModalita < 1.5) {
-        float d = smin(dDock, dBolla, uKDB);
-        if (uKPonte > 0.01) {
-            float dCollo = sdRoundedBox(p - uPonteA, uPonteB, uRPonte);
-            d = smin(d, dCollo, uKPonte);
-        }
-        return d;
-    }
 
     float dTop = dBolla;
-    if (uKPonte > 0.05) {
-        float dGoccia = sdTaperedDrop(p, uPonteA, uPonteB, uKMenisco, uRPonte);
-        dTop = smin(dTop, dGoccia, uKPonte);
+    if (uKTop > 0.02) {
+        float dCuspTop = sdTaperedDrop(p, uTopA, uTopB, uTopRa, uTopRb);
+        dTop = smin(dBolla, dCuspTop, uKTop);
     }
+
     float dBot = dDock;
-    if (uMeniscoR > 0.05) {
-        float dMen = length(p - uMenisco) - uMeniscoR;
-        dBot = smin(dBot, dMen, uMeniscoR * 2.2);
+    if (uKBot > 0.02) {
+        float dCuspBot = sdTaperedDrop(p, uBotA, uBotB, uBotRa, uBotRb);
+        dBot = smin(dDock, dCuspBot, uKBot);
     }
-    return min(dTop, dBot);
+
+    return smin(dTop, dBot, uKFilo);
 }
 
 // Profilo Convex Squircle di archisvaze: h(t) = (1 - (1 - t)^4)^(1/4) e la sua derivata analitica esatta
