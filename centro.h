@@ -101,39 +101,52 @@ inline auto Motore::apriPannello(int tipo) -> void {
     // clic si ignoravano). Stessa curva dell'apertura, ripresa dalla stessa altezza
     if (pannelloTipo == tipo && pChiusura) {
         const double k = std::clamp(pK < 0 ? 0.0 : pK, 0.0, 1.0);
-        const double x = 1 - std::pow(1 - k, 1.0 / 4);
-        pT0 = adesso() - x * (centroDalDock ? 0.42 : 0.25);
+        const double esp = (centroDalDock && centroSeparato) ? 1.85 : 4.0;
+        const double x = 1.0 - std::pow(1.0 - k, 1.0 / esp);
+        pT0 = adesso() - x * durataAperturaCentro();
         pChiusura = false; pAnimazione = true; pDirty = true;
         SetForegroundWindow(pannello);
         ordinaSchede(); usa(slot);
         return;
     }
-    if (tipo == P_CONTROLLO) { leggiUscita(); sis.avvia(); sis.rileggi(); }
+    if (tipo == P_CONTROLLO) { leggiTaraturaLaboratorio(); leggiUscita(); sis.avvia(); sis.rileggi(); }
     pannelloTipo = tipo; pChiusura = false; pT0 = adesso(); pK = -1;
     dirty = true;   // il dock risale subito con il pannello (aperto anche dal notch o da Win+N: senza, aspettava il suo timer)
     pSopra = pPremuto = -1; evidP.clear(); trascinaVolume = false; pMouseDentro = false;
     PW = PWMAX;
+    centroDalDock = tipo == P_CONTROLLO && vetro && !IsRectEmpty(&baseVetroCentro);
+    centroSeparato = centroDalDock && (lunghezzaBaseDock() > sogliaSplitDock * dpi);
     // spazio vero accanto all'icona del centro di controllo (schermi bassi, scala al 150%: 1080 px sono 720 punti):
     // nessuna vista lo supera. Il pannello sta dal lato interno del dock: sopra l'icona (dock in basso), sotto (in alto),
     // alla sua destra o alla sua sinistra (ai lati, col fondo all'altezza del fondo dell'icona)
     const RECT ic = aSchermo(rettCentro());
     const int stacco = (int)std::round(PAD + 10 * dpi);
+    const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi);
     int y1 = ic.top - stacco;   // (bordo in basso del pannello; col dock in alto e' quello in alto)
-    if (lato == 1) y1 = ic.bottom + stacco;
+    if (centroDalDock && centroSeparato && !verticale()) {
+        y1 = (lato == 1) ? (int)(baseVetroCentro.bottom + staccoSplit) : (int)(baseVetroCentro.top - staccoSplit);
+    } else if (lato == 1) y1 = ic.bottom + stacco;
     else if (verticale()) y1 = std::min((int)ic.bottom + (int)PAD, (int)schermo.bottom - 8);
     phDisponibile = std::max(200 * dpi, (float)(lato == 1 ? schermo.bottom - y1 : y1 - schermo.top) - 12 * dpi);
-    // Dock ai lati (vedi scalaLato): il centro di controllo nasce dal vetro del dock e lo riempie. La scala e' quella
-    // che porta la sua altezza naturale all'altezza del vetro, senza uscire dallo spazio accanto al dock, dalla
-    // superficie del pannello o da SCALA_LATO_MAX (oltre, il resto dell'altezza si divide sopra e sotto)
+    // Dock ai lati (vedi scalaLato): nella modalita' corta unita il centro di controllo nasce dal vetro del dock e lo riempie;
+    // nella modalita' lunga separata (centroSeparato) mantiene invece le sue proporzioni compatte ideali e si stacca a goccia!
     scalaLato = 1;
-    if (tipo == P_CONTROLLO && verticale() && vetro && !IsRectEmpty(&baseVetroCentro)) {
-        centroDalDock = true;   // (serve gia' ad altezzaVista qui sotto; si riassegna uguale piu' avanti)
-        const float naturale = std::max(1.0f, altezzaControllo());
-        const float vetroH = std::min({float(baseVetroCentro.bottom - baseVetroCentro.top), altezzaMassimaP(), PHMAX});
-        const float spazioX = float(lato == 2 ? schermo.right - (ic.right + stacco) : (ic.left - stacco) - schermo.left) - 8 * dpi;
-        const float largMax = std::min(spazioX, float(larghezzaSuperficieCentro));
-        scalaLato = std::clamp(std::min(vetroH / naturale, largMax / PWMAX), 1.0f, SCALA_LATO_MAX);
-        PW = std::round(PWMAX * scalaLato);
+    if (centroDalDock && verticale()) {
+        if (centroSeparato) {
+            const float spazioX = float(lato == 2 ? schermo.right - (baseVetroCentro.right + staccoSplit)
+                                                  : (baseVetroCentro.left - staccoSplit) - schermo.left) - 8 * dpi;
+            PW = std::min(std::max(PWMAX, std::round(larghezzaIdealeCentro * dpi)),
+                          std::max(PWMAX, std::min(spazioX, float(larghezzaSuperficieCentro))));
+        } else {
+            const float naturale = std::max(1.0f, altezzaControllo());
+            const float vetroH = std::min({float(baseVetroCentro.bottom - baseVetroCentro.top), altezzaMassimaP(), PHMAX});
+            const float spazioX = float(lato == 2 ? schermo.right - (ic.right + stacco) : (ic.left - stacco) - schermo.left) - 8 * dpi;
+            const float largMax = std::min(spazioX, float(larghezzaSuperficieCentro));
+            scalaLato = std::clamp(std::min(vetroH / naturale, largMax / PWMAX), 1.0f, SCALA_LATO_MAX);
+            PW = std::round(PWMAX * scalaLato);
+        }
+    } else if (centroDalDock && centroSeparato) {
+        PW = std::min(float(larghezzaSuperficieCentro), std::max(PWMAX, std::round(larghezzaIdealeCentro * dpi)));
     }
     preparaVista(tipo);
     PH = altezzaVista(tipo);
@@ -142,15 +155,32 @@ inline auto Motore::apriPannello(int tipo) -> void {
     // (schermo piu' stretto del pannello: i due limiti si invertirebbero, e std::clamp con lo > hi non e' definito, S15)
     const int xMin = (int)schermo.left + (int)PW + 8, xMax = std::max(xMin, (int)schermo.right - 8);
     int x1 = std::clamp((int)ic.right + (int)std::round(PAD), xMin, xMax);
-    if (lato == 2) x1 = ic.right + stacco + (int)PW;
-    else if (lato == 3) x1 = ic.left - stacco;
+    if (centroDalDock && centroSeparato && !verticale()) {
+        const LONG cx = (baseVetroCentro.left + baseVetroCentro.right + (LONG)PW) / 2;
+        x1 = (int)std::clamp(cx, (LONG)xMin, (LONG)xMax);
+    } else if (lato == 2) {
+        x1 = (centroDalDock && centroSeparato ? (int)baseVetroCentro.right + staccoSplit : (int)ic.right + stacco) + (int)PW;
+    } else if (lato == 3) {
+        x1 = (centroDalDock && centroSeparato ? (int)baseVetroCentro.left - staccoSplit : (int)ic.left - stacco);
+    }
     rettPannello = lato == 1 ? RECT{x1 - (int)PW, y1, x1, y1 + (int)PH} : RECT{x1 - (int)PW, y1 - (int)PH, x1, y1};
-    centroDalDock = tipo == P_CONTROLLO && vetro && !IsRectEmpty(&baseVetroCentro);
     if (centroDalDock) {
         if (verticale()) {
             LONG top = (baseVetroCentro.top + baseVetroCentro.bottom - LONG(PH))/2;
-            top = std::clamp(top, schermo.top, std::max(schermo.top, schermo.bottom-LONG(PH)));
-            OffsetRect(&rettPannello, 0, top-rettPannello.top);
+            top = std::clamp(top, schermo.top + 8, std::max(schermo.top + 8, schermo.bottom - LONG(PH) - 8));
+            OffsetRect(&rettPannello, 0, top - rettPannello.top);
+        } else if (!centroSeparato) {
+            allineaPannelloAlDock();
+        }
+        if (vetroComposto) {
+            // Fotografa la porzione di schermo dietro al dock e al futuro Centro PRIMA che il pannello compaia,
+            // cosi' la legge di Snell rifrange le finestre e lo sfondo reali lungo tutta la divisione gelatinosa!
+            RECT areaCattura{};
+            UnionRect(&areaCattura, &baseVetroCentro, &rettPannello);
+            const LONG margineLente = std::lround(36.0f * dpi);
+            InflateRect(&areaCattura, margineLente, margineLente);
+            IntersectRect(&areaCattura, &areaCattura, &schermo);
+            sfondoDock.catturaSfondoLente(areaCattura, baseVetroCentro);
         }
     }
     posDietro = posObj = 0; gira = false; davanti = true; chiudiAlle = -1;
@@ -192,9 +222,9 @@ inline auto Motore::altezzaVista(int tipo) const -> float {
     else if (tipo == P_WIFI) h = altezzaWifi() + testa;
     else h = altezzaControllo();
     h = std::min(h, altezzaMassimaP());
-    // dock ai lati: ogni vista prende tutta l'altezza del vetro del dock (il centro di controllo, ingrandito di
-    // scalaLato, la riempie; le altre si allungano). Prima il pannello restava piu' basso e il vetro unito vuoto
-    if (slotCorrente == 0 && centroDalDock && verticale()) {
+    // dock ai lati (solo modalita' corta unita): ogni vista prende tutta l'altezza del vetro del dock (il centro di controllo,
+    // ingrandito di scalaLato, la riempie; le altre si allungano). Nella modalita' separata (centroSeparato) mantiene le sue proporzioni!
+    if (slotCorrente == 0 && centroDalDock && !centroSeparato && verticale()) {
         if (tipo == P_CONTROLLO) h = std::round(altezzaControllo() * scalaLato);
         const float vetroH = std::min({float(baseVetroCentro.bottom - baseVetroCentro.top), altezzaMassimaP(), PHMAX});
         h = std::min(std::max(h, vetroH), PHMAX);
@@ -310,9 +340,19 @@ inline auto Motore::riapriControllo() -> void {
 inline auto Motore::chiudiPannello() -> void {
     if (pannelloTipo == P_NESSUNO || pChiusura || pDissolvi < 0) return;   // (verso le impostazioni: svanisce da solo)
     // chiuso mentre si apriva: la chiusura parte dall'altezza a cui e' arrivato, non da tutto aperto
-    // (tutte le viste crescono dall'icona del centro di controllo e ci rientrano)
     const double k = std::clamp(pK < 0 ? 0.0 : pK, 0.0, 1.0);
-    pChiusura = true; pT0 = adesso() - std::sqrt(1 - k) * 0.17; pDirty = true; chiudiAlle = -1;
+    double xIniz = std::sqrt(1.0 - k);
+    if (centroDalDock && centroSeparato) {
+        // Inversa numerica rapida di k = 1 - x^2*(3 - 2*x) (smoothstep rovesciata) su [0, 1]
+        double lo = 0.0, hi = 1.0;
+        for (int i = 0; i < 14; ++i) {
+            const double m = 0.5 * (lo + hi);
+            const double km = 1.0 - m * m * (3.0 - 2.0 * m);
+            if (km > k) lo = m; else hi = m;
+        }
+        xIniz = 0.5 * (lo + hi);
+    }
+    pChiusura = true; pT0 = adesso() - xIniz * durataChiusuraCentro(); pDirty = true; chiudiAlle = -1;
     if (trascinaVolume || trascinaLum || trascinaMixer >= 0) { trascinaVolume = trascinaLum = false; trascinaMixer = -1; ReleaseCapture(); }
     // si chiude quella davanti e l'altra resta: torna davanti al suo posto (senza giro)
     const int s = slotCorrente;
@@ -352,7 +392,8 @@ inline auto Motore::nascondiPannello() -> void {
         if (staccaPaginaImpostazioni) staccaPaginaImpostazioni();
     }
     if (slotCorrente == 0 && centroDalDock) {
-        centroDalDock = false; aperturaVetroCentro = 0;
+        centroDalDock = false; centroSeparato = false; aperturaVetroCentro = 0;
+        sfondoDock.svuotaSfondoLente();
         applicaVetroCentro();
     }
     if (pannello) ShowWindow(pannello, SW_HIDE);
@@ -373,13 +414,30 @@ inline auto Motore::allineaPannelloAlDock() -> void {
     if (IsRectEmpty(&baseVetroCentro)) return;
     const LONG sinistra = std::max(schermo.left, baseVetroCentro.left);
     const LONG destra = std::min(schermo.right, baseVetroCentro.right);
-    const LONG massimo = std::min(LONG(larghezzaSuperficieCentro), schermo.right-schermo.left);
-    const LONG larghezza = std::min(massimo, std::max(destra - sinistra, (LONG)PWMAX) + LONG(std::lround(extraImpostazioni)));
+    const LONG massimo = std::min(LONG(larghezzaSuperficieCentro), schermo.right - schermo.left - 16);
+    LONG larghezza = 0;
+    if (centroSeparato) {
+        // Dock lungo: il Centro non si stira piu' su tutta la lunghezza del dock, ma prende una misura compatta armoniosa!
+        const float baseIdeale = std::max((float)PWMAX, std::round(larghezzaIdealeCentro * dpi));
+        larghezza = std::min(massimo, LONG(std::lround(baseIdeale + extraImpostazioni)));
+        const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi);
+        const LONG altoAtt = rettPannello.bottom - rettPannello.top;
+        if (lato == 1) {
+            rettPannello.top = baseVetroCentro.bottom + staccoSplit;
+            rettPannello.bottom = rettPannello.top + altoAtt;
+        } else {
+            rettPannello.bottom = baseVetroCentro.top - staccoSplit;
+            rettPannello.top = rettPannello.bottom - altoAtt;
+        }
+    } else {
+        larghezza = std::min(massimo, std::max(destra - sinistra, (LONG)PWMAX) + LONG(std::lround(extraImpostazioni)));
+    }
     const LONG x = std::clamp(sinistra + (destra - sinistra - larghezza) / 2,
-                              schermo.left, std::max(schermo.left, schermo.right - larghezza));
-    if (rettPannello.left == x && rettPannello.right == x + larghezza) return;
-    rettPannello.left = metaVetroCentro.left = x;
-    rettPannello.right = metaVetroCentro.right = x + larghezza;
+                              schermo.left + 8, std::max(schermo.left + 8, schermo.right - larghezza - 8));
+    if (rettPannello.left == x && rettPannello.right == x + larghezza) { metaVetroCentro = rettPannello; return; }
+    rettPannello.left = x;
+    rettPannello.right = x + larghezza;
+    metaVetroCentro = rettPannello;
     PW = float(larghezza);
     pDirty = true;
 }
@@ -388,22 +446,71 @@ inline auto Motore::posizionaPannello(double k) -> void {
     if (slotCorrente == 0 && centroDalDock) {
         if (!verticale()) allineaPannelloAlDock();
         else {
-            LONG w = std::min(LONG(larghezzaSuperficieCentro),LONG(std::round(PWMAX * scalaLato) + std::round(extraImpostazioni)));
-            if (lato == 2) rettPannello.right = std::min(schermo.right,rettPannello.left+w);
-            else rettPannello.left = std::max(schermo.left,rettPannello.right-w);
-            PW = float(rettPannello.right-rettPannello.left);
+            const float baseW = centroSeparato ? std::max((float)PWMAX, std::round(larghezzaIdealeCentro * dpi))
+                                               : std::round(PWMAX * scalaLato);
+            LONG w = std::min(LONG(larghezzaSuperficieCentro), LONG(baseW + std::round(extraImpostazioni)));
+            const int staccoSplit = (int)std::lround(staccoCentroSeparato * dpi);
+            if (lato == 2) {
+                if (centroSeparato) rettPannello.left = baseVetroCentro.right + staccoSplit;
+                rettPannello.right = std::min(schermo.right - 8, rettPannello.left + w);
+            } else {
+                if (centroSeparato) rettPannello.right = baseVetroCentro.left - staccoSplit;
+                rettPannello.left = std::max(schermo.left + 8, rettPannello.right - w);
+            }
+            PW = float(rettPannello.right - rettPannello.left);
         }
         const RECT& r = rettPannello;
         metaVetroCentro = r;
         aperturaVetroCentro = k;
         applicaVetroCentro();
         SetWindowPos(pannello, nullptr, r.left, r.top, r.right-r.left, r.bottom-r.top, SWP_NOZORDER | SWP_NOACTIVATE);
-        // I comandi restano a grandezza naturale. Entrano quando il vetro li ha raggiunti.
-        const float u = float(std::clamp((k-.64)/.36, 0., 1.));
-        effettoP->SetOpacity(u*u*(3-2*u)*pOpContenuto);
-        visualP->SetTransform(D2D1::Matrix3x2F::Identity());
-        visualP->SetClip(D2D1::RectF(float(std::max(0L,rettVetro.left-r.left)), float(std::max(0L,rettVetro.top-r.top)),
-                                     float(std::max(0L,rettVetro.right-r.left)), float(std::max(0L,rettVetro.bottom-r.top))));
+        // Opacita' del contenuto:
+        // - Modalita' separata in 6 passaggi: invisibile nei passaggi 1..3 (k <= 0.42), inizia a intravedersi nel passaggio 4
+        //   (0.42..0.75, clessidra attaccata) fino al ~52%, e raggiunge il 100% nei passaggi 5..6 (goccia e separazione).
+        // - Modalita' corta unita: entra quando il vetro li ha raggiunti (k >= 0.64).
+        float opIngresso = 0.0f;
+        if (centroSeparato) {
+            if (k > 0.42 && k < 0.75) {
+                const float t4 = float((k - 0.42) / (0.75 - 0.42));
+                opIngresso = 0.52f * (t4 * t4 * (3.0f - 2.0f * t4));
+            } else if (k >= 0.75) {
+                const float t5 = float(std::clamp((k - 0.75) / 0.21, 0.0, 1.0));
+                opIngresso = 0.52f + 0.48f * (t5 * t5 * (3.0f - 2.0f * t5));
+            }
+        } else {
+            const float u = float(std::clamp((k - 0.64) / 0.36, 0.0, 1.0));
+            opIngresso = u * u * (3.0f - 2.0f * u);
+        }
+        effettoP->SetOpacity(opIngresso * pOpContenuto);
+        if (vetroComposto && sfondoDock.modalitaLiquidaAttiva()) {
+            const D2D1_RECT_F bolla = vetroliquido::rettangoloBolla(ultimeCostantiLiquide);
+            const float ox = float(origineScenaLiquida.x - r.left);
+            const float oy = float(origineScenaLiquida.y - r.top);
+            const D2D1_RECT_F bPann = {bolla.left + ox, bolla.top + oy, bolla.right + ox, bolla.bottom + oy};
+            if (centroSeparato && k < 0.995) {
+                // Il contenuto sale e si scala dolcemente insieme al cuore della bolla superiore (niente teste tagliate nella fase 4!)
+                const float pw = std::max(1.0f, float(r.right - r.left));
+                const float ph = std::max(1.0f, float(r.bottom - r.top));
+                const float bw = std::max(1.0f, bPann.right - bPann.left);
+                const float bh = std::max(1.0f, bPann.bottom - bPann.top);
+                const float sc = std::clamp(std::min(bw / pw, bh / ph), 0.82f, 1.0f);
+                const float cxB = (bPann.left + bPann.right) * 0.5f;
+                const float cyB = (bPann.top + bPann.bottom) * 0.5f;
+                visualP->SetTransform(D2D1::Matrix3x2F::Scale(sc, sc, {pw * 0.5f, ph * 0.5f}) *
+                                      D2D1::Matrix3x2F::Translation(cxB - pw * 0.5f, cyB - ph * 0.5f));
+            } else {
+                visualP->SetTransform(D2D1::Matrix3x2F::Identity());
+            }
+            const float rientro = (k < 0.98) ? 2.0f * dpi : 0.0f;
+            visualP->SetClip(D2D1::RectF(std::max(0.0f, bPann.left + rientro),
+                                         std::max(0.0f, bPann.top + rientro),
+                                         std::max(0.0f, bPann.right - rientro),
+                                         std::max(0.0f, bPann.bottom - rientro)));
+        } else {
+            visualP->SetTransform(D2D1::Matrix3x2F::Identity());
+            visualP->SetClip(D2D1::RectF(float(std::max(0L,rettVetro.left-r.left)), float(std::max(0L,rettVetro.top-r.top)),
+                                         float(std::max(0L,rettVetro.right-r.left)), float(std::max(0L,rettVetro.bottom-r.top))));
+        }
         dcomp->Commit();
         return;
     }
@@ -452,12 +559,14 @@ inline auto Motore::renderPannello() -> bool {
         if (x >= 1) pDissolvi = 0;
     } else if (!pChiusura) {
         // (niente rimbalzo oltre 1: il contenuto uscirebbe dalla sua finestra e verrebbe tagliato)
-        const double x = std::clamp((ora - pT0) / (centroDalDock ? 0.42 : 0.25), 0.0, 1.0);
-        k = 1 - std::pow(1 - x, 4);
+        const double x = std::clamp((ora - pT0) / durataAperturaCentro(), 0.0, 1.0);
+        const double esp = (centroDalDock && centroSeparato) ? 1.85 : 4.0;
+        k = 1.0 - std::pow(1.0 - x, esp);
         pAnimazione = x < 1 || posaInMoto;
     } else {
-        const double x = std::clamp((ora - pT0) / 0.17, 0.0, 1.0);
-        k = 1 - x * x; pAnimazione = x < 1 || posaInMoto;
+        const double x = std::clamp((ora - pT0) / durataChiusuraCentro(), 0.0, 1.0);
+        k = (centroDalDock && centroSeparato) ? (1.0 - x * x * (3.0 - 2.0 * x)) : (1.0 - x * x);
+        pAnimazione = x < 1 || posaInMoto;
         if (x >= 1) { nascondiPannello(); return false; }
     }
     // altezza: va verso quella della vista con una molla appena morbida (il bordo dal lato del dock resta fermo)

@@ -1254,11 +1254,57 @@ private:
     UINT larghezzaSuperficieCentro = 0;
     double aperturaVetroCentro = 0;
     bool centroDalDock = false;
+    // Divisione gelatinosa Liquid Glass per dock lunghi: oltre sogliaSplitDock (px a 100% DPI) il centro di controllo
+    // si stacca dal dock in 6 passaggi invece di stirarsi su tutta la larghezza del dock.
+    bool centroSeparato = false;
+    float sogliaSplitDock = 520.0f;
+    float larghezzaIdealeCentro = 356.0f;
+    float staccoCentroSeparato = 34.0f;
+    vetroliquido::Ottica otticaLiquida{};
+    vetroliquido::CostantiGpu ultimeCostantiLiquide{};
+    POINT origineScenaLiquida{};
+
+    void leggiTaraturaLaboratorio() {
+        auto leggiMillesimi = [](const wchar_t* nome, float& destinazione, float minV, float maxV) {
+            DWORD val = 0, dimVal = sizeof(val);
+            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\FluidWin\\LaboratorioVetro", nome,
+                             RRF_RT_REG_DWORD, nullptr, &val, &dimVal) == ERROR_SUCCESS) {
+                destinazione = std::clamp(float(int(val)) / 1000.0f, minV, maxV);
+            }
+        };
+        leggiMillesimi(L"SogliaSplit", sogliaSplitDock, 260.0f, 1600.0f);
+        leggiMillesimi(L"LarghezzaCentro", larghezzaIdealeCentro, 310.0f, 520.0f);
+        leggiMillesimi(L"StaccoCentro", staccoCentroSeparato, 12.0f, 64.0f);
+        leggiMillesimi(L"Spessore", otticaLiquida.spessore, 8.0f, 140.0f);
+        leggiMillesimi(L"Bezel", otticaLiquida.bezel, 6.0f, 70.0f);
+        leggiMillesimi(L"IOR", otticaLiquida.ior, 1.05f, 2.95f);
+        leggiMillesimi(L"Dispersione", otticaLiquida.dispersione, 0.0f, 0.25f);
+        leggiMillesimi(L"Speculare", otticaLiquida.speculare, 0.0f, 1.5f);
+        leggiMillesimi(L"Viscosita", otticaLiquida.viscosita, 0.4f, 1.8f);
+    }
+
+    float lunghezzaBaseDock() const {
+        if (IsRectEmpty(&baseVetroCentro)) return 0.0f;
+        return verticale() ? float(baseVetroCentro.bottom - baseVetroCentro.top)
+                           : float(baseVetroCentro.right - baseVetroCentro.left);
+    }
+    double durataAperturaCentro() const { return !centroDalDock ? 0.25 : (centroSeparato ? 0.58 : 0.42); }
+    double durataChiusuraCentro() const { return (centroDalDock && centroSeparato) ? 0.34 : 0.17; }
+
     void applicaVetroCentro() {
         if (IsRectEmpty(&baseVetroCentro)) return;
         RECT meta = baseVetroCentro;
         // (centro di controllo o launcher nati dal dock: mai insieme, il launcher chiude prima il centro)
         if (centroDalDock || launcherDalDock) UnionRect(&meta, &baseVetroCentro, &metaVetroCentro);
+        if (vetroComposto && (centroDalDock || launcherDalDock)) {
+            // In modalita' Liquid Glass la finestra ospita l'intero ingombro dell'animazione (+ margine ombra morbida),
+            // cosi' non si ridimensiona la finestra Win32 a ogni fotogramma e le spalle/goccia non vengono mai tagliate.
+            RECT ingombro = meta;
+            const LONG margine = std::lround(14.0f * dpi);
+            InflateRect(&ingombro, margine, margine);
+            aggiornaVetroSchermo(vetro, rettVetro, ingombro);
+            return;
+        }
         auto passo = [&](LONG a, LONG b) { return LONG(std::lround(a + (b-a)*aperturaVetroCentro)); };
         const RECT& b = baseVetroCentro;
         aggiornaVetroSchermo(vetro, rettVetro, {passo(b.left,meta.left), passo(b.top,meta.top),
@@ -2609,9 +2655,11 @@ private:
         const D2D1_COLOR_F tinta = !coloreAuto ? coloreFondo :
             scuro ? D2D1::ColorF(0.12f, 0.12f, 0.14f) : D2D1::ColorF(1, 1, 1);
         dc->SetTransform(D2D1::Matrix3x2F::Identity());
-        // (col centro o il launcher nati dal dock la tinta la mette il vetro composto, tintaCentro: qui sarebbe doppia)
-        if (!(centroDalDock || launcherDalDock) || !vetroComposto) vetrodock::disegnaSuperficie(dc, pennello, fis({fondoL, fondoT, fondoR, fondoB}), RAGGIO, dpi,
-                                    tinta, opacita / 100.0f, luceBordo / 100.0f);
+        // (con Liquid Glass attivo, tinta, spessore e riflesso bordo sono gia' disegnati dallo shader SDF su vetro:
+        // su icone sarebbero doppi; restano invece come fallback se vetroComposto e' spento)
+        if (!vetroComposto || (!sfondoDock.modalitaLiquidaAttiva() && !(centroDalDock || launcherDalDock)))
+            vetrodock::disegnaSuperficie(dc, pennello, fis({fondoL, fondoT, fondoR, fondoB}), RAGGIO, dpi,
+                                         tinta, opacita / 100.0f, luceBordo / 100.0f);
         superficiePresa = fis({fondoL, fondoT, fondoR, fondoB});
         if (muoveDock) {
             const float cima = dim.empty() ? fondoT : std::min(fondoT,yb-*std::max_element(dim.begin(),dim.end()));
@@ -3673,11 +3721,18 @@ private:
     // altezza del centro di controllo rifatta se le sue righe sono cambiate a pannello aperto
     void riadattaControllo() {
         if (paginaImpostazioni) return;
-        // (altezzaVista: col dock ai lati il centro di controllo riempie il vetro, vedi scalaLato)
+        // (altezzaVista: col dock ai lati il centro di controllo riempie il vetro nella modalita' corta, vedi scalaLato)
         const float nuova = altezzaVista(P_CONTROLLO);
         if (nuova != PH) {   // (col dock in alto resta fermo il bordo in alto, sotto il dock)
             PH = nuova;
-            if (lato == 1) rettPannello.bottom = rettPannello.top + (int)PH; else rettPannello.top = rettPannello.bottom - (int)PH;
+            if (centroDalDock && centroSeparato && verticale()) {
+                LONG top = (baseVetroCentro.top + baseVetroCentro.bottom - LONG(PH)) / 2;
+                top = std::clamp(top, schermo.top + 8, std::max(schermo.top + 8, schermo.bottom - LONG(PH) - 8));
+                rettPannello.top = top;
+                rettPannello.bottom = top + (int)PH;
+            } else {
+                if (lato == 1) rettPannello.bottom = rettPannello.top + (int)PH; else rettPannello.top = rettPannello.bottom - (int)PH;
+            }
             posizionaPannello(pK < 0 ? 1 : pK);
         }
     }
@@ -3982,25 +4037,62 @@ private:
             }
             return;
         }
-        if (h == vetro && vetroComposto &&
-            !sfondoDock.imposta((float)sfocatura, saturazione / 100.0f, dpi, RAGGIO,
-                               pieno.right - pieno.left, pieno.bottom - pieno.top, pieno.left - nuovo.left, pieno.top - nuovo.top)) {
-            scrivi("vetro del dock: aggiornamento composizione fallito, uso acrilico di Windows");
-            const bool daMostrare = IsWindowVisible(h) || GetPropW(h, VETRO_FUORI);
-            sfondoDock.chiudi(); vetroComposto = false;
-            HWND acrilico = creaVetro(GetModuleHandleW(nullptr));
-            if (acrilico) {
-                DestroyWindow(h);
-                h = vetro = acrilico;
-                BOOL sc = coloreAuto ? temaScuro() : fondoScuro;
-                DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &sc, sizeof(sc));
-                if (daMostrare) SetPropW(h, VETRO_FUORI, (HANDLE)1);
-                ultimo = {};
-            }
-        }
         if (h == vetro && vetroComposto) {
             const auto tinta = !coloreAuto ? coloreFondo : temaScuro() ? D2D1::ColorF(.12f,.12f,.14f) : D2D1::ColorF(1,1,1);
-            sfondoDock.tintaCentro(centroDalDock || launcherDalDock, tinta, opacita / 100.f, pieno.right-pieno.left, pieno.bottom-pieno.top);
+            sfondoDock.impostaSaturazione(saturazione / 100.0f);
+
+            RECT dLoc = IsRectEmpty(&baseVetroCentro) ? pieno : baseVetroCentro;
+            RECT cLoc = (centroDalDock || launcherDalDock) ? metaVetroCentro : dLoc;
+            OffsetRect(&dLoc, -pieno.left, -pieno.top);
+            OffsetRect(&cLoc, -pieno.left, -pieno.top);
+
+            vetroliquido::Scena scena{};
+            scena.larghezza = pieno.right - pieno.left;
+            scena.altezza = pieno.bottom - pieno.top;
+            scena.dpi = dpi;
+            scena.lato = std::clamp(lato, 0, 3);
+            scena.dividi = centroDalDock && centroSeparato;
+            scena.progresso = (centroDalDock || launcherDalDock) ? (float)std::clamp(aperturaVetroCentro, 0.0, 1.0) : 0.0f;
+            scena.dock = dLoc;
+            scena.centro = cLoc;
+            scena.raggioDock = RAGGIO;
+            scena.raggioCentro = std::max(RAGGIO, 20.0f * dpi * raggio::fattore());
+            scena.tinta = tinta;
+            scena.opacitaTinta = opacita / 100.0f;
+            scena.luceBordo = luceBordo / 100.0f;
+            scena.sfocatura = (float)sfocatura;
+            scena.soloShader = false;
+            scena.ottica = otticaLiquida;
+            if (!(centroDalDock || launcherDalDock)) scena.ottica.ombraEsterna = 0.0f;
+
+            origineScenaLiquida = {pieno.left, pieno.top};
+            bool okComposizione = sfondoDock.impostaLiquido(scena, origineScenaLiquida,
+                                                            pieno.left - nuovo.left, pieno.top - nuovo.top,
+                                                            &ultimeCostantiLiquide);
+            if (!okComposizione) {
+                // Fallback rettangolare di composizione prima di cedere all'acrilico di Windows
+                okComposizione = sfondoDock.imposta((float)sfocatura, saturazione / 100.0f, dpi, RAGGIO,
+                                                    pieno.right - pieno.left, pieno.bottom - pieno.top,
+                                                    pieno.left - nuovo.left, pieno.top - nuovo.top);
+                if (okComposizione) {
+                    sfondoDock.tintaCentro(centroDalDock || launcherDalDock, tinta, opacita / 100.f,
+                                           pieno.right - pieno.left, pieno.bottom - pieno.top);
+                }
+            }
+            if (!okComposizione) {
+                scrivi("vetro del dock: aggiornamento composizione fallito, uso acrilico di Windows");
+                const bool daMostrare = IsWindowVisible(h) || GetPropW(h, VETRO_FUORI);
+                sfondoDock.chiudi(); vetroComposto = false;
+                HWND acrilico = creaVetro(GetModuleHandleW(nullptr));
+                if (acrilico) {
+                    DestroyWindow(h);
+                    h = vetro = acrilico;
+                    BOOL sc = coloreAuto ? temaScuro() : fondoScuro;
+                    DwmSetWindowAttribute(h, DWMWA_USE_IMMERSIVE_DARK_MODE, &sc, sizeof(sc));
+                    if (daMostrare) SetPropW(h, VETRO_FUORI, (HANDLE)1);
+                    ultimo = {};
+                }
+            }
         }
         const bool rimetti = GetPropW(h, VETRO_FUORI) && attivo && !nascostoSchermoIntero;
         if (!EqualRect(&nuovo, &ultimo) || rimetti) {
