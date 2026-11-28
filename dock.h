@@ -700,6 +700,9 @@ public:
     // ogni 500 ms (timer di FluidWin)
     void timer() {
         Cronometro cr(this, "timer del dock");
+        // fissate cambiate (o un minuto passato): la lettura parte da qui anche se nessuna finestra si muove. Ogni 2 s:
+        // il controllo costa ~50 microsecondi (misurato), e un collegamento nuovo compare comunque entro 2 s
+        if (giroFissate++ % 4 == 0) controllaFissate(false);
         if (appDaAggiornare) { aggiornaApp(); dirty = true; }
         if (vetroDaRiposizionare) posizionaVetri();
         aggiornaStato(false);
@@ -1037,7 +1040,7 @@ public:
         for (const auto& x : appNascoste) if (x.chiave == c) return;
         appNascoste.push_back({c, nome.empty() ? c : nome});
         salvaNascoste();
-        fissateOk = false; appDaAggiornare = true; dirty = true;
+        invalidaFissate(); appDaAggiornare = true; dirty = true;
         aggiornaApp();
     }
     // (chiave per valore: dal sottomenu arriva appNascoste[k].chiave, e remove_if, spostando gli elementi, cambiava il
@@ -1048,7 +1051,7 @@ public:
                                               [&](const AppNascosta& x) { return x.chiave == chiave; }),
                                appNascoste.end());
         salvaNascoste();
-        fissateOk = false; appDaAggiornare = true; dirty = true;
+        invalidaFissate(); appDaAggiornare = true; dirty = true;
         aggiornaApp();
     }
 
@@ -1509,13 +1512,225 @@ private:
     // chiave, come le raggruppa aggiornaApp
     static std::wstring identita(const Voce& v) { return v.fissata ? L"F:" + v.avvio : L"A:" + chiave(v); }
 
-    // cache di aggiornaApp (gira a ogni cambio di primo piano)
+    // ---- app fissate ----
+    // Leggerle costa: ogni collegamento aperto dalla shell, ~5 ms l'uno (24 ms con 5 fissate, misurato con la 1.4.0,
+    // quando si rileggevano nel thread principale dentro aggiornaApp una volta al minuto). Ora le legge un thread di
+    // lavoro (leggiFissate, senza toccare lo stato del dock) e il dock usa la copia di prima finche' non arriva quella
+    // nuova; solo la prima lettura, all'avvio, e' qui, per avere subito le icone. Si rileggono quando la cartella o la
+    // lista di Windows cambiano (controllaFissate, anche dal timer: prima un collegamento nuovo aspettava un evento delle
+    // finestre) o dopo un minuto (un .lnk cambiato senza toccare la cartella, R20261121-001416-S14)
     std::vector<Voce> fissateCache;                 // le app fissate (senza icone ne' finestre)
     ULONGLONG fissateT = 0, fissateTBand = 0; double fissateLette = -1e9; bool fissateOk = false;
+    bool fissateInLettura = false;                  // una lettura nel thread di lavoro: una alla volta
+    bool fissateCartellaLetta = false;              // la cartella si leggeva all'ultima lettura (se cambia, si rilegge)
+    unsigned fissateVersione = 0;                   // cresce con invalidaFissate: una lettura partita prima non vale
+    std::wstring cartellaFissate;                   // User Pinned\TaskBar\ (calcolata una volta)
 public:
     // diagnostica delle app fissate (ultima lettura): lista di Windows letta, voci per tipo, scartate
     struct DiagFissate { bool lista = false; int collegamenti = 0, pacchetto = 0, squirrel = 0, morte = 0, doppie = 0, scartate = 0, iconeRotte = 0; } diagFissate;
 private:
+    struct LetturaFissate { std::vector<Voce> voci; DiagFissate diag; std::vector<std::string> righe; };
+
+    // la cartella e la chiave Taskband sono cambiate? (ora di scrittura: due chiamate di sistema, nessun file aperto)
+    static void statoFissate(const std::wstring& dir, bool& letta, ULONGLONG& tCart, ULONGLONG& tBand) {
+        WIN32_FILE_ATTRIBUTE_DATA ad{};
+        letta = GetFileAttributesExW(dir.c_str(), GetFileExInfoStandard, &ad);
+        tCart = letta ? ((ULONGLONG)ad.ftLastWriteTime.dwHighDateTime << 32) | ad.ftLastWriteTime.dwLowDateTime : 0;
+        // (anche la lista di Windows: fissare un'app di pacchetto non tocca la cartella, solo la chiave Taskband)
+        tBand = 0;
+        HKEY k = nullptr; FILETIME ft{};
+        if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband", 0, KEY_READ, &k) == ERROR_SUCCESS) {
+            if (RegQueryInfoKeyW(k, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &ft) == ERROR_SUCCESS)
+                tBand = ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+            RegCloseKey(k);
+        }
+    }
+
+    // Legge le app fissate, nell'ordine della barra di Windows. Va anche in un thread di lavoro (COM inizializzato):
+    // usa solo i suoi argomenti (nascoste: le chiavi di appNascoste, copiate) e funzioni senza stato del dock
+    static LetturaFissate leggiFissate(const std::wstring& dir, const std::vector<std::wstring>& nascoste) {
+        LetturaFissate r;
+        std::vector<Voce>& nuove = r.voci;
+        WIN32_FIND_DATAW fd; HANDLE fh = FindFirstFileW((dir + L"*.lnk").c_str(), &fd);
+        std::vector<std::pair<ULONGLONG, std::wstring>> lnk;
+        if (fh != INVALID_HANDLE_VALUE) {
+            do lnk.push_back({((ULONGLONG)fd.ftCreationTime.dwHighDateTime << 32) | fd.ftCreationTime.dwLowDateTime, dir + fd.cFileName});
+            while (FindNextFileW(fh, &fd));
+            FindClose(fh);
+        }
+        std::sort(lnk.begin(), lnk.end());
+        // Ordine e voci come la barra di Windows (fissateWindows): prima la sua lista (collegamenti che ci sono
+        // ancora e app di pacchetto), poi i collegamenti che stanno solo nella cartella (quelli di "Aggiungi al
+        // dock", e i resti lasciati da installazioni e aggiornamenti: questi si scartano sotto se non aprono nulla
+        // o sono doppi). Senza la lista (valore mancante o di forma diversa) solo la cartella, come prima
+        struct Candidata { std::wstring lnk, aumid, nome; bool daWindows; };
+        std::vector<Candidata> cand;
+        std::vector<FissataWindows> win;
+        const bool winOk = fissateWindows(win);
+        if (winOk)
+            for (auto& f : win) {
+                if (!f.lnk.empty()) {
+                    bool c = false;
+                    for (auto& l : lnk) if (!_wcsicmp(l.second.c_str(), f.lnk.c_str())) { c = true; break; }
+                    if (!c) continue;   // (tolto dalla cartella, per esempio con "Rimuovi dal dock")
+                }
+                cand.push_back({f.lnk, f.aumid, f.nome, true});
+            }
+        for (auto& l : lnk) {
+            bool gia = false;
+            for (auto& c : cand) if (!_wcsicmp(c.lnk.c_str(), l.second.c_str())) { gia = true; break; }
+            if (!gia) cand.push_back({l.second, L"", L"", false});
+        }
+        r.diag.lista = winOk;
+        // (le righe del registro le scrive il thread principale, quando la lettura arriva)
+        auto scrivi1 = [&](const char* cosa, const std::wstring& n) { char b[300]; snprintf(b, 300, "fissata %s: %ls", cosa, n.c_str()); r.righe.emplace_back(b); };
+        // destinazione che non esiste (e niente con cui sostituirla): il clic non aprirebbe nulla
+        auto morta = [](const Voce& x) {
+            return x.avvio.size() > 4 && !x.exe.empty() && x.pacchetto.empty() && x.ripiego.empty() &&
+                   GetFileAttributesW(x.exe.c_str()) == INVALID_FILE_ATTRIBUTES;
+        };
+        for (auto& c : cand) {
+            Voce v; v.fissata = true;
+            if (c.lnk.empty()) {   // app di pacchetto fissata in Windows: si apre e prende l'icona dalla cartella delle app
+                v.avvio = L"shell:AppsFolder\\" + c.aumid; v.aumid = c.aumid;
+                IShellItem* si = nullptr;
+                if (FAILED(SHCreateItemFromParsingName(v.avvio.c_str(), nullptr, IID_PPV_ARGS(&si))) || !si) {
+                    r.diag.scartate++; scrivi1("app di pacchetto non installata, scartata", v.avvio); continue;
+                }
+                v.nome = c.nome;
+                if (v.nome.empty()) {
+                    wchar_t* s = nullptr;
+                    if (SUCCEEDED(si->GetDisplayName(SIGDN_NORMALDISPLAY, &s)) && s) { v.nome = s; CoTaskMemFree(s); }
+                }
+                si->Release();
+                if (v.nome.empty()) v.nome = c.aumid;
+                // (come eNascosta con l'exe vuoto: la chiave dell'AUMID)
+                if (std::find(nascoste.begin(), nascoste.end(), chiaveNascosta(L"", c.aumid)) != nascoste.end()) continue;
+                r.diag.pacchetto++; scrivi1("app di pacchetto", v.avvio);
+                bool doppia = false;
+                for (const Voce& x : nuove) if (!x.aumid.empty() && !_wcsicmp(x.aumid.c_str(), v.aumid.c_str())) { doppia = true; break; }
+                if (doppia) { r.diag.doppie++; scrivi1("doppia, scartata", v.avvio); continue; }
+                nuove.push_back(std::move(v));
+                continue;
+            }
+            const std::wstring& p = c.lnk;
+            v.avvio = p;
+            v.nome = p.substr(p.find_last_of(L'\\') + 1); v.nome = v.nome.substr(0, v.nome.size() - 4);
+            IShellLinkW* sl = nullptr;
+            if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) {
+                IPersistFile* pf = nullptr;
+                if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf))) && SUCCEEDED(pf->Load(p.c_str(), STGM_READ))) {
+                    wchar_t dest[MAX_PATH] = L"";
+                    if (SUCCEEDED(sl->GetPath(dest, MAX_PATH, nullptr, SLGP_RAWPATH))) {
+                        // (espanso per intero: con un risultato piu' lungo del buffer, o un errore, il buffer non
+                        // e' una stringa valida, R20261121-001416-S4)
+                        const DWORD serve = ExpandEnvironmentStringsW(dest, nullptr, 0);
+                        std::wstring esp(serve ? serve : 1, L'\0');
+                        const DWORD fatti = serve ? ExpandEnvironmentStringsW(dest, esp.data(), serve) : 0;
+                        esp.resize(fatti && fatti <= serve ? fatti - 1 : 0);
+                        v.exe = minuscolo(esp.empty() ? std::wstring(dest) : esp);
+                        wchar_t arg[1024] = L"";
+                        if (SUCCEEDED(sl->GetArguments(arg, 1024))) { v.argomenti = arg; exeSquirrel(v.exe, arg, v.sqPrima, v.sqDopo); }
+                    }
+                    wchar_t ic[MAX_PATH] = L""; int ii = 0;
+                    if (SUCCEEDED(sl->GetIconLocation(ic, MAX_PATH, &ii)) && ic[0]) {
+                        wchar_t icEsp[MAX_PATH] = L"";
+                        const DWORD k = ExpandEnvironmentStringsW(ic, icEsp, MAX_PATH);
+                        v.iconaRotta = k && k <= MAX_PATH && GetFileAttributesW(icEsp) == INVALID_FILE_ATTRIBUTES;
+                    }
+                    IPropertyStore* ps = nullptr;
+                    if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&ps)))) {
+                        PROPVARIANT pv; PropVariantInit(&pv);
+                        if (SUCCEEDED(ps->GetValue(PKEY_AppUserModel_ID, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) v.aumid = pv.pwszVal;
+                        PropVariantClear(&pv); ps->Release();
+                    }
+                }
+                if (pf) pf->Release();
+                sl->Release();
+            }
+            // Esplora file: il collegamento non ha un exe (punta a una cartella della shell), solo l'AUMID; le sue
+            // finestre invece non hanno AUMID. Senza questo comparivano due icone: "File Explorer" e "Windows Explorer"
+            if (v.exe.empty() && v.aumid == L"Microsoft.Windows.Explorer") {
+                wchar_t w[MAX_PATH]; if (GetWindowsDirectoryW(w, MAX_PATH)) v.exe = minuscolo(std::wstring(w) + L"\\explorer.exe");
+            }
+            // app di pacchetto aggiornata dopo che la si e' fissata: l'exe del collegamento non c'e' piu' (niente
+            // icona, il clic non la apre). Si apre (e prende l'icona) dalla cartella delle app, che vale per ogni
+            // versione. Solo in questo caso: la prima volta avvioPacchetto elenca tutte le app (~1 s)
+            if (v.exe.find(L"\\windowsapps\\") != std::wstring::npos && GetFileAttributesW(v.exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                v.pacchetto = avvioPacchetto(v.exe);
+                if (v.aumid.empty() && v.pacchetto.size() > 17) v.aumid = v.pacchetto.substr(17);   // dopo "shell:AppsFolder\"
+            }
+            // Squirrel fissato mentre era aperto: il collegamento punta a "app-<versione>\x.exe", cancellata dal
+            // primo aggiornamento. Si riconoscono le finestre di ogni versione e si apre quella di adesso
+            if (!v.exe.empty() && v.sqPrima.empty() && v.pacchetto.empty() && GetFileAttributesW(v.exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+                std::wstring att;
+                if (squirrelVersione(v.exe, v.sqPrima, v.sqDopo, att)) { v.ripiego = att; r.diag.squirrel++; scrivi1("Squirrel di una versione cancellata", v.nome + L" -> " + att); }
+            }
+            const bool vuota = morta(v);
+            if (vuota) r.diag.morte++;
+            // fuori dalla lista di Windows e senza destinazione: un resto (la barra di Windows non la mostra)
+            if (vuota && winOk && !c.daWindows) { r.diag.scartate++; scrivi1("senza destinazione e fuori dalla lista di Windows, scartata", v.nome); continue; }
+            // doppia: stesso AUMID di una gia' presa, e una delle due senza destinazione (prima quella prendeva le
+            // finestre e l'icona giusta restava vuota accanto) oppure stessa destinazione e stessi argomenti. Due
+            // collegamenti vivi con lo stesso AUMID ma argomenti diversi (due profili di un browser) restano due
+            // icone (R20261121-230321-S1: prima bastava l'AUMID, e un profilo spariva)
+            size_t doppia = SIZE_MAX;
+            if (!v.aumid.empty())
+                for (size_t k = 0; k < nuove.size(); k++) {
+                    const Voce& x = nuove[k];
+                    if (x.aumid.empty() || _wcsicmp(x.aumid.c_str(), v.aumid.c_str()) != 0) continue;
+                    if (vuota || morta(x) || (x.exe == v.exe && x.argomenti == v.argomenti)) { doppia = k; break; }
+                }
+            if (doppia != SIZE_MAX) {
+                r.diag.doppie++;
+                if (morta(nuove[doppia]) && !vuota) { scrivi1("doppia, sostituisce quella senza destinazione", v.nome); nuove[doppia] = std::move(v); }
+                else scrivi1("doppia, scartata", v.nome);
+                continue;
+            }
+            r.diag.collegamenti++;
+            if (v.iconaRotta) r.diag.iconeRotte++;
+            scrivi1(c.daWindows ? "dalla barra di Windows" : "solo nella cartella", v.nome + (vuota ? L" (senza destinazione)" : L"") + (v.iconaRotta ? L" (file dell'icona mancante: icona dall'exe)" : L""));
+            nuove.push_back(std::move(v));
+        }
+        return r;
+    }
+
+    // Rilegge le fissate se serve: cartella o lista di Windows cambiate, un minuto passato, o invalidaFissate.
+    // subito: qui, nel thread principale (solo la prima volta); altrimenti nel thread di lavoro, una lettura alla volta
+    void controllaFissate(bool subito) {
+        if (fissateInLettura) return;
+        if (cartellaFissate.empty()) {
+            wchar_t c[MAX_PATH];
+            if (FAILED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, c))) return;
+            cartellaFissate = std::wstring(c) + L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\";        }
+        bool letta = false; ULONGLONG tCart = 0, tBand = 0;
+        statoFissate(cartellaFissate, letta, tCart, tBand);
+        // Una cartella che non si legge (mancante, senza permessi) e' uno stato come un altro: si rilegge quando cambia
+        // o dopo un minuto. Prima la copia letta cosi' non valeva mai, e ogni lettura finita ne faceva partire subito
+        // un'altra (40 in 10 s, R20261128-180847-S1)
+        if (fissateOk && letta == fissateCartellaLetta && tCart == fissateT && tBand == fissateTBand && adesso() - fissateLette < 60) return;
+        // (l'ora dell'ultima lettura cambia solo quando si rileggono davvero i collegamenti: prima ogni consultazione
+        // la rinnovava, e un .lnk cambiato senza toccare la cartella restava vecchio per sempre, R20261121-001416-S14)
+        fissateT = tCart; fissateTBand = tBand; fissateLette = adesso(); fissateCartellaLetta = letta;        std::vector<std::wstring> nascoste;
+        nascoste.reserve(appNascoste.size());
+        for (const auto& x : appNascoste) nascoste.push_back(x.chiave);
+        const unsigned versione = fissateVersione;
+        // la lettura arrivata diventa la copia del dock; se nel frattempo e' stata invalidata (app nascosta o mostrata)
+        // non vale come valida, e il prossimo aggiornaApp ne chiede un'altra
+        auto applica = [this, versione](LetturaFissate& r) {
+            fissateCache = std::move(r.voci); diagFissate = r.diag;
+            fissateOk = versione == fissateVersione;
+            if (registro) for (const auto& s : r.righe) scrivi(s.c_str());
+        };
+        if (subito) { LetturaFissate r = leggiFissate(cartellaFissate, nascoste); applica(r); return; }
+        fissateInLettura = true;
+        auto ris = std::make_shared<LetturaFissate>();
+        // (arrivata la lettura, il dock si ricompone con la copia nuova: aggiornaApp senza la lettura costa ~0,5 ms)
+        inSottofondo([ris, dir = cartellaFissate, nascoste = std::move(nascoste)] { *ris = leggiFissate(dir, nascoste); },
+                     [this, ris, applica] { fissateInLettura = false; applica(*ris); appDaAggiornare = true; dirty = true; });
+    }
+    // le app nascoste sono cambiate: la copia delle fissate va riletta (anche se una lettura e' in corso)
+    void invalidaFissate() { fissateOk = false; fissateVersione++; }
     std::unordered_map<HWND, std::pair<DWORD, std::wstring>> exeFinestre;   // finestra -> (processo, eseguibile)
     std::unordered_map<std::wstring, std::wstring> nomiExe;                 // eseguibile -> nome leggibile
 
@@ -1529,169 +1744,9 @@ private:
         std::vector<Voce> nuove;
         // 0) prima icona: il launcher di tutte le app (disegnata dal dock, senza finestre)
         { Voce l; l.fissata = true; l.avvio = AVVIO_LAUNCHER; l.nome = testi::t(L"App", L"App"); nuove.push_back(std::move(l)); }
-        // 1) aggiunte alla barra, nell'ordine dei collegamenti. Leggerle (ogni .lnk aperto dalla shell) costa: si
-        // rileggono solo se la cartella e' cambiata (collegamento aggiunto, tolto o rinominato) o dopo un minuto
-        wchar_t cart[MAX_PATH];
-        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_APPDATA, nullptr, 0, cart))) {
-            std::wstring dir = std::wstring(cart) + L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\TaskBar\\";
-            WIN32_FILE_ATTRIBUTE_DATA ad{};
-            const bool letta = GetFileAttributesExW(dir.c_str(), GetFileExInfoStandard, &ad);
-            const ULONGLONG tCart = letta ? ((ULONGLONG)ad.ftLastWriteTime.dwHighDateTime << 32) | ad.ftLastWriteTime.dwLowDateTime : 0;
-            // (anche la lista di Windows: fissare un'app di pacchetto non tocca la cartella, solo la chiave Taskband)
-            ULONGLONG tBand = 0;
-            { HKEY k = nullptr; FILETIME ft{};
-              if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband", 0, KEY_READ, &k) == ERROR_SUCCESS) {
-                  if (RegQueryInfoKeyW(k, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, &ft) == ERROR_SUCCESS)
-                      tBand = ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-                  RegCloseKey(k);
-              } }
-            const bool valida = fissateOk && letta && tCart == fissateT && tBand == fissateTBand && adesso() - fissateLette < 60;
-            if (valida) for (const Voce& f : fissateCache) nuove.push_back(f);
-            // (l'ora dell'ultima lettura cambia solo quando si rileggono davvero i collegamenti: prima ogni consultazione
-            // la rinnovava, e un .lnk cambiato senza toccare la cartella restava vecchio per sempre, R20261121-001416-S14)
-            fissateT = tCart; fissateTBand = tBand; if (!valida) fissateLette = adesso();
-            WIN32_FIND_DATAW fd; HANDLE fh = valida ? INVALID_HANDLE_VALUE : FindFirstFileW((dir + L"*.lnk").c_str(), &fd);
-            std::vector<std::pair<ULONGLONG, std::wstring>> lnk;
-            if (fh != INVALID_HANDLE_VALUE) {
-                do lnk.push_back({((ULONGLONG)fd.ftCreationTime.dwHighDateTime << 32) | fd.ftCreationTime.dwLowDateTime, dir + fd.cFileName});
-                while (FindNextFileW(fh, &fd));
-                FindClose(fh);
-            }
-            std::sort(lnk.begin(), lnk.end());
-            // Ordine e voci come la barra di Windows (fissateWindows): prima la sua lista (collegamenti che ci sono
-            // ancora e app di pacchetto), poi i collegamenti che stanno solo nella cartella (quelli di "Aggiungi al
-            // dock", e i resti lasciati da installazioni e aggiornamenti: questi si scartano sotto se non aprono nulla
-            // o sono doppi). Senza la lista (valore mancante o di forma diversa) solo la cartella, come prima
-            struct Candidata { std::wstring lnk, aumid, nome; bool daWindows; };
-            std::vector<Candidata> cand;
-            std::vector<FissataWindows> win;
-            const bool winOk = !valida && fissateWindows(win);
-            if (winOk)
-                for (auto& f : win) {
-                    if (!f.lnk.empty()) {
-                        bool c = false;
-                        for (auto& l : lnk) if (!_wcsicmp(l.second.c_str(), f.lnk.c_str())) { c = true; break; }
-                        if (!c) continue;   // (tolto dalla cartella, per esempio con "Rimuovi dal dock")
-                    }
-                    cand.push_back({f.lnk, f.aumid, f.nome, true});
-                }
-            if (!valida)
-                for (auto& l : lnk) {
-                    bool gia = false;
-                    for (auto& c : cand) if (!_wcsicmp(c.lnk.c_str(), l.second.c_str())) { gia = true; break; }
-                    if (!gia) cand.push_back({l.second, L"", L"", false});
-                }
-            if (!valida) { diagFissate = {}; diagFissate.lista = winOk; }
-            auto scrivi1 = [&](const char* cosa, const std::wstring& n) { if (registro) { char b[300]; snprintf(b, 300, "fissata %s: %ls", cosa, n.c_str()); scrivi(b); } };
-            // destinazione che non esiste (e niente con cui sostituirla): il clic non aprirebbe nulla
-            auto morta = [](const Voce& x) {
-                return x.avvio.size() > 4 && !x.exe.empty() && x.pacchetto.empty() && x.ripiego.empty() &&
-                       GetFileAttributesW(x.exe.c_str()) == INVALID_FILE_ATTRIBUTES;
-            };
-            for (auto& c : cand) {
-                Voce v; v.fissata = true;
-                if (c.lnk.empty()) {   // app di pacchetto fissata in Windows: si apre e prende l'icona dalla cartella delle app
-                    v.avvio = L"shell:AppsFolder\\" + c.aumid; v.aumid = c.aumid;
-                    IShellItem* si = nullptr;
-                    if (FAILED(SHCreateItemFromParsingName(v.avvio.c_str(), nullptr, IID_PPV_ARGS(&si))) || !si) {
-                        diagFissate.scartate++; scrivi1("app di pacchetto non installata, scartata", v.avvio); continue;
-                    }
-                    v.nome = c.nome;
-                    if (v.nome.empty()) {
-                        wchar_t* s = nullptr;
-                        if (SUCCEEDED(si->GetDisplayName(SIGDN_NORMALDISPLAY, &s)) && s) { v.nome = s; CoTaskMemFree(s); }
-                    }
-                    si->Release();
-                    if (v.nome.empty()) v.nome = c.aumid;
-                    if (eNascosta(L"", c.aumid)) continue;
-                    diagFissate.pacchetto++; scrivi1("app di pacchetto", v.avvio);
-                    bool doppia = false;
-                    for (size_t k = 1; k < nuove.size(); k++) if (!nuove[k].aumid.empty() && !_wcsicmp(nuove[k].aumid.c_str(), v.aumid.c_str())) { doppia = true; break; }
-                    if (doppia) { diagFissate.doppie++; scrivi1("doppia, scartata", v.avvio); continue; }
-                    nuove.push_back(std::move(v));
-                    continue;
-                }
-                const std::wstring& p = c.lnk;
-                v.avvio = p;
-                v.nome = p.substr(p.find_last_of(L'\\') + 1); v.nome = v.nome.substr(0, v.nome.size() - 4);
-                IShellLinkW* sl = nullptr;
-                if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&sl)))) {
-                    IPersistFile* pf = nullptr;
-                    if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&pf))) && SUCCEEDED(pf->Load(p.c_str(), STGM_READ))) {
-                        wchar_t dest[MAX_PATH] = L"";
-                        if (SUCCEEDED(sl->GetPath(dest, MAX_PATH, nullptr, SLGP_RAWPATH))) {
-                            // (espanso per intero: con un risultato piu' lungo del buffer, o un errore, il buffer non
-                            // e' una stringa valida, R20261121-001416-S4)
-                            const DWORD serve = ExpandEnvironmentStringsW(dest, nullptr, 0);
-                            std::wstring esp(serve ? serve : 1, L'\0');
-                            const DWORD fatti = serve ? ExpandEnvironmentStringsW(dest, esp.data(), serve) : 0;
-                            esp.resize(fatti && fatti <= serve ? fatti - 1 : 0);
-                            v.exe = minuscolo(esp.empty() ? std::wstring(dest) : esp);
-                            wchar_t arg[1024] = L"";
-                            if (SUCCEEDED(sl->GetArguments(arg, 1024))) { v.argomenti = arg; exeSquirrel(v.exe, arg, v.sqPrima, v.sqDopo); }
-                        }
-                        wchar_t ic[MAX_PATH] = L""; int ii = 0;
-                        if (SUCCEEDED(sl->GetIconLocation(ic, MAX_PATH, &ii)) && ic[0]) {
-                            wchar_t icEsp[MAX_PATH] = L"";
-                            const DWORD k = ExpandEnvironmentStringsW(ic, icEsp, MAX_PATH);
-                            v.iconaRotta = k && k <= MAX_PATH && GetFileAttributesW(icEsp) == INVALID_FILE_ATTRIBUTES;
-                        }
-                        IPropertyStore* ps = nullptr;
-                        if (SUCCEEDED(sl->QueryInterface(IID_PPV_ARGS(&ps)))) {
-                            PROPVARIANT pv; PropVariantInit(&pv);
-                            if (SUCCEEDED(ps->GetValue(PKEY_AppUserModel_ID, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal) v.aumid = pv.pwszVal;
-                            PropVariantClear(&pv); ps->Release();
-                        }
-                    }
-                    if (pf) pf->Release();
-                    sl->Release();
-                }
-                // Esplora file: il collegamento non ha un exe (punta a una cartella della shell), solo l'AUMID; le sue
-                // finestre invece non hanno AUMID. Senza questo comparivano due icone: "File Explorer" e "Windows Explorer"
-                if (v.exe.empty() && v.aumid == L"Microsoft.Windows.Explorer") {
-                    wchar_t w[MAX_PATH]; if (GetWindowsDirectoryW(w, MAX_PATH)) v.exe = minuscolo(std::wstring(w) + L"\\explorer.exe");
-                }
-                // app di pacchetto aggiornata dopo che la si e' fissata: l'exe del collegamento non c'e' piu' (niente
-                // icona, il clic non la apre). Si apre (e prende l'icona) dalla cartella delle app, che vale per ogni
-                // versione. Solo in questo caso: la prima volta avvioPacchetto elenca tutte le app (~1 s)
-                if (v.exe.find(L"\\windowsapps\\") != std::wstring::npos && GetFileAttributesW(v.exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                    v.pacchetto = avvioPacchetto(v.exe);
-                    if (v.aumid.empty() && v.pacchetto.size() > 17) v.aumid = v.pacchetto.substr(17);   // dopo "shell:AppsFolder\"
-                }
-                // Squirrel fissato mentre era aperto: il collegamento punta a "app-<versione>\x.exe", cancellata dal
-                // primo aggiornamento. Si riconoscono le finestre di ogni versione e si apre quella di adesso
-                if (!v.exe.empty() && v.sqPrima.empty() && v.pacchetto.empty() && GetFileAttributesW(v.exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
-                    std::wstring att;
-                    if (squirrelVersione(v.exe, v.sqPrima, v.sqDopo, att)) { v.ripiego = att; diagFissate.squirrel++; scrivi1("Squirrel di una versione cancellata", v.nome + L" -> " + att); }
-                }
-                const bool vuota = morta(v);
-                if (vuota) diagFissate.morte++;
-                // fuori dalla lista di Windows e senza destinazione: un resto (la barra di Windows non la mostra)
-                if (vuota && winOk && !c.daWindows) { diagFissate.scartate++; scrivi1("senza destinazione e fuori dalla lista di Windows, scartata", v.nome); continue; }
-                // doppia: stesso AUMID di una gia' presa, e una delle due senza destinazione (prima quella prendeva le
-                // finestre e l'icona giusta restava vuota accanto) oppure stessa destinazione e stessi argomenti. Due
-                // collegamenti vivi con lo stesso AUMID ma argomenti diversi (due profili di un browser) restano due
-                // icone (R20261121-230321-S1: prima bastava l'AUMID, e un profilo spariva)
-                size_t doppia = 0;
-                if (!v.aumid.empty())
-                    for (size_t k = 1; k < nuove.size(); k++) {
-                        const Voce& x = nuove[k];
-                        if (x.aumid.empty() || _wcsicmp(x.aumid.c_str(), v.aumid.c_str()) != 0) continue;
-                        if (vuota || morta(x) || (x.exe == v.exe && x.argomenti == v.argomenti)) { doppia = k; break; }
-                    }
-                if (doppia) {
-                    diagFissate.doppie++;
-                    if (morta(nuove[doppia]) && !vuota) { scrivi1("doppia, sostituisce quella senza destinazione", v.nome); nuove[doppia] = std::move(v); }
-                    else scrivi1("doppia, scartata", v.nome);
-                    continue;
-                }
-                diagFissate.collegamenti++;
-                if (v.iconaRotta) diagFissate.iconeRotte++;
-                scrivi1(c.daWindows ? "dalla barra di Windows" : "solo nella cartella", v.nome + (vuota ? L" (senza destinazione)" : L"") + (v.iconaRotta ? L" (file dell'icona mancante: icona dall'exe)" : L""));
-                nuove.push_back(std::move(v));
-            }
-            if (!valida) { fissateCache.assign(nuove.begin() + 1, nuove.end()); fissateOk = letta; }
-        }
+        // 1) aggiunte alla barra: la copia di controllaFissate (la prima volta letta qui, poi da un thread di lavoro)
+        controllaFissate(!fissateOk && fissateCache.empty() && voci.empty());
+        for (const Voce& f : fissateCache) nuove.push_back(f);
         const size_t fissate = nuove.size();
         // aggiunte nell'ordine scelto trascinandole (#23); quelle non ancora in elenco (aggiunte dopo) in fondo, nel loro
         if (!ordineFissate.empty())
@@ -3727,7 +3782,7 @@ private:
     UINT versioneSensoriCentro = 0, versioneTempoCentro = 0;   // per ridisegnare il riquadro del microfono quando cambia
     // ---- numeri delle notifiche, cestino, pila ----
     std::unordered_map<std::wstring, int> numeriNotifiche;   // AppUserModelID (minuscolo) -> quante
-    bool cestinoPieno = false; int giroCestino = 0;
+    bool cestinoPieno = false; int giroCestino = 0, giroFissate = 0;
     int dropSopra = -1;                                      // icona sotto un trascinamento di file (il cestino)
     pila::Pila pilaDownload;
     int numeroDi(const Voce& v) const {
