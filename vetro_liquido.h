@@ -53,6 +53,22 @@ struct Scena {
     Ottica ottica{};
 };
 
+// Stessa scena? Campo per campo: con memcmp i byte di riempimento dopo i bool (valore indefinito) potevano far vedere
+// differenze inesistenti e ridisegnare a PC fermo (clang-tidy bugprone-suspicious-memory-comparison, integrazione 1.5.0)
+inline bool stessaOttica(const Ottica& a, const Ottica& b) {
+    return a.spessore == b.spessore && a.bezel == b.bezel && a.ior == b.ior && a.dispersione == b.dispersione &&
+           a.speculare == b.speculare && a.ombraInterna == b.ombraInterna && a.ombraEsterna == b.ombraEsterna &&
+           a.viscosita == b.viscosita;
+}
+inline bool stessaScena(const Scena& a, const Scena& b) {
+    auto rett = [](const RECT& x, const RECT& y) { return x.left == y.left && x.top == y.top && x.right == y.right && x.bottom == y.bottom; };
+    return a.larghezza == b.larghezza && a.altezza == b.altezza && a.dpi == b.dpi && a.lato == b.lato && a.dividi == b.dividi &&
+           a.progresso == b.progresso && rett(a.dock, b.dock) && rett(a.centro, b.centro) && a.raggioDock == b.raggioDock &&
+           a.raggioCentro == b.raggioCentro && a.tinta.r == b.tinta.r && a.tinta.g == b.tinta.g && a.tinta.b == b.tinta.b &&
+           a.tinta.a == b.tinta.a && a.opacitaTinta == b.opacitaTinta && a.luceBordo == b.luceBordo &&
+           a.sfocatura == b.sfocatura && a.soloShader == b.soloShader && stessaOttica(a.ottica, b.ottica);
+}
+
 // Costanti allineate a 16 byte (14 x float4 = 224 byte) per il Pixel Shader HLSL.
 struct alignas(16) CostantiGpu {
     float risW, risH, dpi, modalita;           // modalita: 0 = singolo/unito, 1 = divisione viscosa continua

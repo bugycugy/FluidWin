@@ -232,7 +232,7 @@ public:
         }
 
         // Evita di rieseguire lo shader a PC completamente fermo (0% GPU/CPU a riposo!)
-        if (!forzaRidisegno && std::memcmp(&scena, &ultimaScena, sizeof(vetroliquido::Scena)) == 0 &&
+        if (!forzaRidisegno && vetroliquido::stessaScena(scena, ultimaScena) &&
             origineFinestraSchermo.x == ultimaOrigine.x && origineFinestraSchermo.y == ultimaOrigine.y) {
             if (outCostanti) *outCostanti = ultimeCostanti;
             return true;
