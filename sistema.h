@@ -64,7 +64,7 @@ public:
 
     void avvia() {
         if (thread) return;
-        fine = false;
+        fine = false; daRileggere = true;
         evento = CreateEventW(nullptr, FALSE, TRUE, nullptr);   // parte subito con una lettura
         if (!evento) return;
         thread = CreateThread(nullptr, 0, lavoro, this, 0, nullptr);
@@ -82,7 +82,7 @@ public:
         return true;
     }
 
-    void rileggi() { SetEvent(evento); }
+    void rileggi() { daRileggere = true; SetEvent(evento); }
     // (una richiesta per radio: prima Wi-Fi e Bluetooth avevano un posto solo, e il secondo clic cancellava il primo,
     // R20261121-001738-S6)
     void impostaRadio(int tipo /* 1 Wi-Fi, 3 Bluetooth */, bool acceso) {
@@ -179,6 +179,7 @@ public:
 private:
     HANDLE thread = nullptr, evento = nullptr;
     std::atomic<bool> fine{false};
+    std::atomic<bool> daRileggere{true};   // lettura completa (radio e monitor): all'avvio, con rileggi() e cambio di schermo
     std::atomic<int> richiestaWifi{-1}, richiestaBt{-1};
     struct Lum { int v = -1; long long schermo = 0; };
     std::mutex mLum; Lum lum;   // richiesta di luminosita' (v -1 = nessuna)
@@ -192,8 +193,11 @@ private:
             if (s->fine) break;
             const int rw = s->richiestaWifi.exchange(-1), rb = s->richiestaBt.exchange(-1);
             Lum rl; { std::lock_guard<std::mutex> g(s->mLum); rl = s->lum; s->lum = Lum{}; }
-            s->radio(rw, rb);
-            s->monitor(rl.v, rl.v >= 0 ? rl.schermo : s->centroSchermo.load());
+            // ognuno il suo: un clic su Wi-Fi o Bluetooth rileggeva anche il monitor (DDC/CI sul bus I2C, 50-300 ms e
+            // oltre: il clic dopo aspettava), e un passo della luminosita' rileggeva le radio (revisione di Gemini 2.6)
+            const bool tutto = s->daRileggere.exchange(false);
+            if (tutto || rw >= 0 || rb >= 0) s->radio(rw, rb);
+            if (tutto || rl.v >= 0) s->monitor(rl.v, rl.v >= 0 ? rl.schermo : s->centroSchermo.load());
             s->pronto = true;
         }
         // WMI appartiene a questo thread: va rilasciato prima di chiudere il suo appartamento COM.

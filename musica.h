@@ -84,16 +84,18 @@ inline void* risultato(void* op, int ms = 1500) {
 
 class Lettore {
 public:
-    ~Lettore() { ferma(); }
+    ~Lettore() { ferma(); if (sveglia) CloseHandle(sveglia); }
 
     void avvia() {
         if (lavoro.joinable()) return;
         basta = false;
+        if (!sveglia) sveglia = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         lavoro = std::thread([this] { ciclo(); });
     }
 
     void ferma() {
         basta = true;
+        if (sveglia) SetEvent(sveglia);
         if (lavoro.joinable()) lavoro.join();
     }
 
@@ -104,10 +106,11 @@ public:
     // comandi: li esegue il thread di lettura (che possiede la sessione)
     enum { NIENTE, PLAY_PAUSA, AVANTI, INDIETRO };
     // in coda, nell'ordine dei clic: prima un posto solo, e due "Avanti" veloci diventavano un salto (S19)
-    void comando(int c) { std::lock_guard<std::mutex> g(mx); if (daFare.size() < 8) daFare.push_back(c); }
+    void comando(int c) { { std::lock_guard<std::mutex> g(mx); if (daFare.size() < 8) daFare.push_back(c); } if (sveglia) SetEvent(sveglia); }
 
 private:
     std::thread lavoro;
+    HANDLE sveglia = nullptr;   // comando o fine: il thread non aspetta il giro (resta aperto fino all'uscita)
     std::atomic<bool> basta{false};
     std::deque<int> daFare;   // protetta da mx
     std::mutex mx;
@@ -125,12 +128,17 @@ private:
             // passano per stati di un attimo ("cambiando", sessione assente, titolo non ancora pronto): presi per buoni,
             // il notch si chiudeva e riapriva, e le barrette si fermavano (sembrava sfarfallare)
             if (!leggi(false) && !basta) { Sleep(300); leggi(true); }
-            // un comando si esegue subito; poi si rilegge presto (lo stato cambia in poco tempo)
-            for (int i = 0; i < 10 && !basta; i++) {
+            // un comando si esegue subito; poi si rilegge presto (lo stato cambia in poco tempo). Fra una lettura e
+            // l'altra (1 s) il thread dorme su un evento che comando() e ferma() svegliano: prima si svegliava 10 volte
+            // al secondo per guardare la coda, anche senza musica (revisione di Gemini 2.4, 29/11)
+            const ULONGLONG t0 = GetTickCount64();
+            while (!basta) {
                 int c = NIENTE;
                 { std::lock_guard<std::mutex> g(mx); if (!daFare.empty()) { c = daFare.front(); daFare.pop_front(); } }
                 if (c != NIENTE) { esegui(c); Sleep(150); break; }
-                Sleep(100);
+                const ULONGLONG passati = GetTickCount64() - t0;
+                if (passati >= 1000) break;
+                if (sveglia) WaitForSingleObject(sveglia, (DWORD)(1000 - passati)); else Sleep(100);
             }
         }
         abi::rilascia(gestore); gestore = nullptr;

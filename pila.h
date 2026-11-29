@@ -179,6 +179,7 @@ private:
         std::thread([l, percorsi, lato, g, h] {
             CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
             for (const auto& p : percorsi) {
+                { std::lock_guard<std::mutex> k(l->mx); if (l->giro != g) break; }   // (superato: nemmeno questa miniatura)
                 Immagine im; im.percorso = p;
                 // Lo stato cloud si rilegge nel thread, non solo all'apertura: puo' essere cambiato nel frattempo.
                 // INCACHEONLY non estrae immagini dal file; il ripiego MEMORYONLY evita anche di estrarre icone.

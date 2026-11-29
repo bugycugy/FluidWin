@@ -1598,6 +1598,11 @@ static void controllaTastoIngrandisci() {
     if (!gAffAttivo || gPausa || gAffRiquadro.aperta() || gAffH ||
         ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000)) { gIngrH = nullptr; return; }
     POINT p; GetCursorPos(&p);
+    // cursore fermo e nessuna attesa sul tasto in corso: niente da cambiare (prima WindowFromPoint e le misure della
+    // finestra 16 volte al secondo anche a mouse immobile; revisione di Gemini 2.4, 29/11)
+    static POINT ultimo{LONG_MIN, LONG_MIN};
+    if (!gIngrH && p.x == ultimo.x && p.y == ultimo.y) return;
+    ultimo = p;
     const HWND h = GetAncestor(WindowFromPoint(p), GA_ROOT);
     RECT wr;
     if (!h || IsIconic(h) || !(GetWindowLongPtrW(h, GWL_STYLE) & WS_MAXIMIZEBOX) || !GetWindowRect(h, &wr)) { gIngrH = nullptr; return; }
@@ -4536,9 +4541,10 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
             // il fuoco resta sulla barra di Windows (per esempio chiuso il pannello delle icone nascoste con Esc):
             // finche' ce l'ha, la barra non si nasconde e copre il dock. Dopo ~1 s, col mouse altrove, si torna all'app.
             if (gDockOk) {
-                POINT pt; GetCursorPos(&pt);
-                RECT rb{}; GetWindowRect(FindWindowW(L"Shell_TrayWnd", nullptr), &rb);
-                gTickBarra = (fuocoSullaBarra() && !PtInRect(&rb, pt)) ? gTickBarra + 1 : 0;
+                // (la barra si cerca solo se ha il fuoco: prima FindWindow a ogni giro)
+                bool fuoriBarra = false;
+                if (fuocoSullaBarra()) { POINT pt; GetCursorPos(&pt); RECT rb{}; GetWindowRect(FindWindowW(L"Shell_TrayWnd", nullptr), &rb); fuoriBarra = !PtInRect(&rb, pt); }
+                gTickBarra = fuoriBarra ? gTickBarra + 1 : 0;
                 if (gTickBarra >= 3) { logf("fuoco rimasto sulla barra di Windows: torno all'app"); attivaFinestraInCima(); gTickBarra = 0; }
             }
             if (gLog) {
