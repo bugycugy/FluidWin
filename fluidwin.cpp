@@ -3202,6 +3202,20 @@ static void suZoomTasto(UINT comando, HWND h) {
 // tasto ingrandisci (hit test o rettangolo di DWM), zona dei tasti delle barre disegnate dall'app, o barra (primo clic
 // di un possibile doppio clic)
 static HWND gUltimaPressione = nullptr;
+// Tasto riduci premuto: la copia per il genio si prepara alla pressione. Prima la preparava solo suCattura, quando
+// l'app cattura il mouse sul tasto: Impostazioni e le altre app di Windows (ApplicationFrameWindow) non lo catturano,
+// e si riducevano con l'animazione di Windows (disegnata da DWM sopra tutto, anche sopra il notch: segnalato
+// dall'utente, misurato "riduzione nativa" dopo una pressione con hit test 8). Le app che catturano il mouse non
+// cambiano: suCattura trova la copia gia' pronta. Se la riduzione non arriva, la copia si smonta dopo il rilascio
+// (vedi sotto, come fa suFineCattura per le altre)
+static void preparaRiduzioneAllaPressione(HWND h, InfoFinestra& i) {
+    if (!impostazioni::valori().genio || !gMovimento) return;
+    const Anim* in = animDi(h);
+    if (in && in->zoomAtteso && !in->coprire) { annullaAnimDi(h); in = nullptr; }   // (solo la foto di un doppio clic)
+    if (in && !(in->tipo == Tipo::Ripristina && in->genio)) return;
+    if (in) invertiRipristino(h); else preparaCopia(h, i);
+}
+
 static void suSinistro(WPARAM w, POINT pt) {
     if (w & 4) { logf("clic trattenuti rimandati dal gancio (scaduti)"); return; }
     if (w & 8) { logf("clic trattenuti: SendInput ne ha messi solo %d", (int)(LPARAM)pt.x); return; }
@@ -3209,6 +3223,9 @@ static void suSinistro(WPARAM w, POINT pt) {
     if (!giu) {
         // rilascio: da qui la preparazione aspetta il cambio di misura per poco (vedi il passo)
         if (Anim* a = gUltimaPressione ? animDi(gUltimaPressione) : nullptr; a && a->zoomAtteso && a->coprire && a->fase == 0) { a->fase = 1; a->tFase = ora(); }
+        // copia del tasto riduci preparata alla pressione: senza riduzione entro ANNULLA_DOPO dal rilascio si smonta
+        // (le app che non catturano il mouse non danno la fine della cattura; vedi preparaRiduzioneAllaPressione)
+        if (Anim* a = gUltimaPressione ? animDi(gUltimaPressione) : nullptr; a && a->tipo == Tipo::Pronta && a->fase == 0) { a->fase = 1; a->tFase = ora(); }
         return;
     }
     if (trattenuto) {
@@ -3264,10 +3281,10 @@ static void suSinistro(WPARAM w, POINT pt) {
         const bool letta = SendMessageTimeoutW(h, WM_GETTITLEBARINFOEX, 0, (LPARAM)&tb, SMTO_ABORTIFHUNG | SMTO_BLOCK, 40, &ok) != 0;
         auto sul = [&](int k) { return letta && tb.rgrect[k].right > tb.rgrect[k].left && PtInRect(&tb.rgrect[k], pt) && !(tb.rgstate[k] & STATE_SYSTEM_INVISIBLE); };
         ingrandisci = sul(3);
-        // riduci (2) e chiudi (5): li prepara suCattura (genio, chiusura). Presi per la barra, la foto del possibile doppio
-        // clic bloccava la preparazione del genio (misurato su Free Download Manager: riduzione senza genio)
+        // riduci (2) e chiudi (5): mai presi per la barra (la foto del possibile doppio clic bloccava la preparazione del
+        // genio, misurato su Free Download Manager: riduzione senza genio). Si preparano qui, alla pressione
         if (!ingrandisci && sul(5)) { preparaChiusura(h); return; }   // (vedi sotto)
-        if (!ingrandisci && sul(2)) return;
+        if (!ingrandisci && sul(2)) { preparaRiduzioneAllaPressione(h, *i); return; }
     }
     // chiudi: la foto per l'animazione si fa qui, alla pressione. Prima la faceva solo suCattura, e le app che non
     // catturano il mouse sul tasto (Impostazioni e le altre app di Windows) si chiudevano senza animazione
@@ -3275,7 +3292,7 @@ static void suSinistro(WPARAM w, POINT pt) {
     // 11 risponde HTMINBUTTON anche sul tasto ripristina, misurato: hit test 8 a 1729,11. Con il controllo dell'hit test
     // prima, il ripristino col tasto non si animava mai)
     if (!ingrandisci && colpo == HTCLOSE) { preparaChiusura(h); return; }
-    if (!ingrandisci && colpo == HTMINBUTTON) return;
+    if (!ingrandisci && colpo == HTMINBUTTON) { preparaRiduzioneAllaPressione(h, *i); return; }
     if (ingrandisci) { preparaZoom(h, *i, true, "tasto ingrandisci"); return; }
     // tasti disegnati dall'app (HTCLIENT): angolo in alto a destra, 170 x 48 punti. Puo' essere riduci, ingrandisci o
     // chiudi: si prepara lo stesso, e decide quello che succede (vedi suRiduci; chiusa o nascosta: si annulla)
