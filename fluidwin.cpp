@@ -2284,9 +2284,14 @@ static double inversaRipristino(double p) { return riduzioneCaduta() ? invertiTe
 // Chiusura: la finestra si rimpicciolisce un poco sul posto e svanisce. La foto si fa quando si chiede di chiuderla
 // (pulsante chiudi dell'app o della capsula, Alt+F4); l'animazione parte solo quando la finestra sparisce davvero:
 // se l'app chiede "salvare?" e resta aperta, dopo qualche secondo la foto si butta e non succede niente.
-struct Chiusura { HWND h = nullptr; genio::Immagine foto; RECT da{}; double tIntento = 0, t0 = -1; };
+// raggio: angoli in pixel della foto, alla scala dello schermo dove sta (con il raggio di riserva, alla scala del
+// principale, su un secondo schermo con un'altra scala gli angoli della chiusura non erano quelli della finestra,
+// audit 1.5.0 G-02). Si calcola dal rettangolo e non dalla finestra, che alla chiusura puo' essere gia' distrutta;
+// non segue il rimpicciolimento: la foto si rimpicciolisce insieme ai suoi angoli
+struct Chiusura { HWND h = nullptr; genio::Immagine foto; RECT da{}; double tIntento = 0, t0 = -1, raggio = -1; };
 static std::vector<Chiusura> gChiusure;
 static const double DURATA_CHIUSURA = 0.30;
+static double raggioChiusura(const RECT& r) { return gRaggioBase * scala::dpiSchermo(MonitorFromRect(&r, MONITOR_DEFAULTTONEAREST)) / 96.0; }
 
 static bool chiusureAttive() { for (const auto& c : gChiusure) if (c.t0 >= 0) return true; return false; }
 
@@ -2295,7 +2300,7 @@ static bool preparaChiusura(HWND h) {
     for (auto& c : gChiusure) if (c.h == h) { c.tIntento = ora(); return true; }
     InfoFinestra* i = traccia(h);
     if (!i || !leggiRettangoli(h, *i)) return false;
-    Chiusura c; c.h = h; c.da = i->visibile; c.tIntento = ora();
+    Chiusura c; c.h = h; c.da = i->visibile; c.tIntento = ora(); c.raggio = raggioChiusura(c.da);
     gGenio.fotoDaSchermo = false;
     if (!gGenio.cattura(h, c.da, c.foto, true)) { logf("chiusura: foto non riuscita %p", h); return false; }
     spegniTransizioniNative(h);   // la dissolvenza di Windows non si somma alla nostra
@@ -2319,6 +2324,7 @@ static void avviaChiusura(HWND h) {
     Chiusura c; c.h = h;
     c.foto = fotoPerChiusura(h, c.da);
     if (!c.foto.srv) return;
+    c.raggio = raggioChiusura(c.da);
     c.tIntento = c.t0 = ora();
     gChiusure.push_back(c);
     logf("chiusura animata %p dalla foto della pressione", h);
@@ -2345,7 +2351,7 @@ static void passoChiusure(double t, std::vector<genio::Elemento>& elementi) {
         const double cx = (it->da.left + it->da.right) / 2.0, cy = (it->da.top + it->da.bottom) / 2.0;
         const double w = (it->da.right - it->da.left) * s / 2, hh = (it->da.bottom - it->da.top) * s / 2;
         const RECT q = {(LONG)std::lround(cx - w), (LONG)std::lround(cy - hh), (LONG)std::lround(cx + w), (LONG)std::lround(cy + hh)};
-        if (k < 1) elementi.push_back({&it->foto, q, q, 0.0, 1.0 - e});
+        if (k < 1) { genio::Elemento el{&it->foto, q, q, 0.0, 1.0 - e}; el.raggio = it->raggio; elementi.push_back(el); }
         if (k >= 1) { it->foto.libera(); it = gChiusure.erase(it); } else ++it;
     }
 }
