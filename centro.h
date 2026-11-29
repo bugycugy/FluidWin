@@ -1376,9 +1376,9 @@ inline auto Motore::disegnaControllo(bool scuro, D2D1_COLOR_F ink) -> void {
     // tieni sveglio e non disturbare (comodita.h): il clic apre il menu delle durate
     y += th + tg;
     piastrella({16 * dpi, y, 16 * dpi + mezzo, y + th}, A_SVEGLIO, comodita::sveglio(), testi::t(L"Non dormire", L"Keep awake"),
-               comodita::descrivi(comodita::stato().svegliaFino), scuro, ink);
+               comodita::descrivi(comodita::stato().svegliaFino, comodita::stato().svegliaOra), scuro, ink);
     piastrella({16 * dpi + mezzo + 10 * dpi, y, PW - 16 * dpi, y + th}, A_SILENZIO, comodita::silenzio(), testi::t(L"Silenzioso", L"Silent"),
-               comodita::descrivi(comodita::stato().silenzioFino), scuro, ink);
+               comodita::descrivi(comodita::stato().silenzioFino, comodita::stato().silenzioOra), scuro, ink);
     // timer e microfono (sensori.h): il clic apre un menu
     y += th + tg;
     {

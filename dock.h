@@ -736,7 +736,8 @@ public:
         }
         // poco dopo l'avvio si preparano icone ed elenco delle app dello Store: il primo pannello si apre subito
         if (conteggioTimer == 6) leggiAppSfondo();
-        if (conteggioTimer == 12 && tutteApp.empty()) leggiTutteApp();
+        // (l'elenco di tutte le app dopo 1 s invece di 6: chi apre subito il launcher le trova gia' pronte)
+        if (conteggioTimer == 2 && tutteApp.empty()) leggiTutteApp();
         raccogliIcone();
         // rete di sicurezza: il pannello si chiude quando perde il fuoco anche se WM_ACTIVATE non arriva
         if (!paginaImpostazioni && !nessunaScheda() && !schedaFinestra(GetForegroundWindow())) {

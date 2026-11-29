@@ -478,8 +478,10 @@ inline auto Motore::apriLauncher() -> void {
         scrivi("launcher: riaperto mentre si chiudeva");
         return;
     }
-    if (tutteApp.empty()) leggiTutteApp(true);
-    else if (adesso() - lLetto > 600) leggiTutteApp();
+    // elenco non ancora pronto (aperto subito dopo l'avvio): si legge in sottofondo e le app compaiono appena arrivano
+    // (applicaTutteApp, anche a launcher aperto). Prima si leggeva qui, nel thread principale: 1 s fermo sul portatile
+    // dell'utente (165 app, "leggiTutteApp 1046.9 ms" nel suo registro)
+    if (tutteApp.empty() || adesso() - lLetto > 600) leggiTutteApp();
     // centro di controllo aperto: prima si chiude lui, poi (TIMER_DOPO) si apre il launcher; mai uno sopra l'altro
     if (!nessunaScheda()) { if (dopo != 1) { chiudiTutte(); apriDopo(1, 0); } return; }
     primaDelLauncher = GetForegroundWindow();
@@ -878,7 +880,7 @@ inline auto Motore::renderLauncher() -> bool {
         pennello->SetColor(ink);
         scrivi(a.nome, fmtNome, {r.left + 6 * dpi, ri.bottom + 6 * dpi, r.right - 6 * dpi, ri.bottom + 24 * dpi});
     }
-    if (filtrate.empty()) { pennello->SetColor({ink.r, ink.g, ink.b, 0.5f}); scrivi(testi::t(L"Nessuna app trovata", L"No apps found"), fmtNome, {0, lGrigliaTop() + 40 * dpi, LW, lGrigliaTop() + 70 * dpi}); }
+    if (filtrate.empty() && !tutteApp.empty()) { pennello->SetColor({ink.r, ink.g, ink.b, 0.5f}); scrivi(testi::t(L"Nessuna app trovata", L"No apps found"), fmtNome, {0, lGrigliaTop() + 40 * dpi, LW, lGrigliaTop() + 70 * dpi}); }
     dc->PopAxisAlignedClip();
     if (disegnaFileLauncher(scuro, ink)) anim = true;
     // barra di scorrimento sottile, solo se serve; col mouse sopra (o trascinandola) si allarga, come su macOS

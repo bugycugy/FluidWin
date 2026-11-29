@@ -2045,12 +2045,21 @@ static void suCreata(HWND h) {
     // Foto dello sfondo subito, senza aspettare il thread (un'attesa di pochi ms ne dura 15: la risoluzione dei timer
     // di Windows, e intanto la finestra compariva). Se il thread finisce prima, la copertura non si disegna mai.
     // (anche se risulta gia' visibile: DWM la mostra solo a un fotogramma successivo, la foto ha ancora lo sfondo)
-    if (GetWindowRect(h, &a.rc)) {
+    // DWM sotto sforzo (un'app pesante che apre molte finestre insieme): la foto dello schermo aspetta e ferma il thread
+    // principale, fino a 624 ms sul portatile dell'utente. Dopo una foto oltre i 100 ms, per 2 s le finestre nuove
+    // nascono senza copertura (al peggio la finestra si vede un attimo prima della sua animazione) invece di fermare
+    // FluidWin una dopo l'altra
+    static double coperturaSospesaFino = 0;
+    if (ora() < coperturaSospesaFino) {
+        logf("finestra nata %p: copertura saltata (schermo lento)", h);
+    } else if (GetWindowRect(h, &a.rc)) {
         const double t1 = ora();
         const bool visibile = IsWindowVisible(h);
         if (!fotoSchermo(a.rc, a.copertura)) a.copertura.libera();
+        const double durata = ora() - t1;
         logf("finestra nata %p: copertura %s in %.1f ms%s", h, a.copertura.srv ? "pronta" : "non riuscita",
-             (ora() - t1) * 1000, visibile ? " (gia' visibile)" : "");
+             durata * 1000, visibile ? " (gia' visibile)" : "");
+        if (durata > 0.100) { coperturaSospesaFino = ora() + 2.0; logf("coperture sospese per 2 s (foto in %.0f ms)", durata * 1000); }
     }
 }
 
@@ -2866,7 +2875,9 @@ static void passo(double t) {
             const double t1 = ora();
             if (!gGenio.visibile) gGenio.sotto = gDockOk ? gDock.finestraPiuBassa() : nullptr;
             gGenio.mostra(true); gGenio.disegna(elementi);
-            if (gLog && ora() - t1 > 0.012) logf("disegno lento: %.1f ms", (ora() - t1) * 1000);
+            // (oltre un fotogramma a 60 Hz: il disegno comprende l'attesa del vblank, e a 12 ms ogni fotogramma normale
+            // di un portatile a 60 Hz finiva nel registro, 179 righe su 4000)
+            if (gLog && ora() - t1 > 0.020) logf("disegno lento: %.1f ms", (ora() - t1) * 1000);
         }
         // finite le animazioni l'overlay va sempre svuotato e nascosto, anche se in questo passo ha appena disegnato
         // (anche le coperture delle finestre nuove ancora da rendere trasparenti tengono l'overlay: prima venivano
