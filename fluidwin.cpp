@@ -1369,6 +1369,7 @@ static float gAffDpi = 0;                       // scala dello schermo su cui st
 static bool gAffAttivo = false;                 // affiancamento di FluidWin acceso (Snap di Windows spento)
 static std::atomic<HWND> gFgAff{nullptr};       // finestra in primo piano che si puo' affiancare da tastiera (gancio)
 static const UINT WM_AFFIANCA_TASTO = WM_APP + 44;   // Win+Sinistra/Destra trattenuti (wParam 0 sinistra, 1 destra)
+static const UINT WM_CAMBIO_DESKTOP = WM_APP + 45;   // Ctrl+Win+Sinistra/Destra trattenuti (wParam: la freccia)
 static bool preparaZoom(HWND h, const InfoFinestra& i, bool coprire, const char* perche);
 
 // Il comando da dare a una preparazione (Win+frecce, affiancamento): se e' gia' coperta (copertura ereditata) parte
@@ -2361,6 +2362,45 @@ static void passoChiusure(double t, std::vector<genio::Elemento>& elementi) {
     }
 }
 
+// ---- Cambio di desktop virtuale con Ctrl+Win+Sinistra/Destra: dissolvenza di FluidWin ----
+// Le transizioni di Windows sono spente sulle finestre che FluidWin segue (per non sommarle alle sue), quindi la
+// dissolvenza di Windows al cambio di desktop non si vedeva quasi mai. Il gancio trattiene la freccia, qui si
+// fotografa lo schermo (il desktop di prima), poi la freccia va a Windows, che cambia desktop sotto la foto; la foto
+// resta un attimo e sfuma. Solo da tastiera: col gesto del touchpad o dalla Visualizzazione attivita' non c'e' un
+// "prima" da fotografare (FluidWin lo sa solo a cambio avvenuto) e resta come prima
+struct FotoDesktop { genio::Immagine foto; RECT rc{}; };
+static std::vector<FotoDesktop> gFotoDesktop;
+static double gDesktopT0 = -1;
+static const double DESKTOP_FERMO = 0.06, DESKTOP_SFUMA = 0.22;   // s: il tempo a Windows di cambiare, poi la sfumatura
+static bool cambioDesktopAttivo() { return gDesktopT0 >= 0; }
+
+static BOOL CALLBACK monitorPerFoto(HMONITOR, HDC, LPRECT r, LPARAM l) { ((std::vector<RECT>*)l)->push_back(*r); return TRUE; }
+
+// (thread principale) la freccia trattenuta dal gancio: foto se le animazioni sono accese, poi la freccia a Windows
+static void cambioDesktop(UINT vk) {
+    for (auto& f : gFotoDesktop) f.foto.libera();
+    gFotoDesktop.clear(); gDesktopT0 = -1;
+    if (!gPausa && gGenioOk && gMovimento && !schermoInteroAttivo()) {
+        std::vector<RECT> schermi; EnumDisplayMonitors(nullptr, nullptr, monitorPerFoto, (LPARAM)&schermi);
+        for (const RECT& r : schermi) { FotoDesktop f; f.rc = r; if (fotoSchermo(r, f.foto)) gFotoDesktop.push_back(f); }
+    }
+    // la stessa freccia, iniettata: il gancio lascia passare i tasti iniettati (Ctrl e Win sono ancora premuti)
+    INPUT in[2]{};
+    for (auto& i : in) { i.type = INPUT_KEYBOARD; i.ki.wVk = (WORD)vk; i.ki.wScan = (WORD)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC); i.ki.dwFlags = KEYEVENTF_EXTENDEDKEY; }
+    in[1].ki.dwFlags |= KEYEVENTF_KEYUP;
+    SendInput(2, in, sizeof(INPUT));
+    if (!gFotoDesktop.empty()) { gDesktopT0 = ora(); PostMessageW(gMessaggi, WM_NULL, 0, 0); }
+    logf("cambio di desktop (%s): %zu foto", vk == VK_RIGHT ? "destra" : "sinistra", gFotoDesktop.size());
+}
+
+static void elementiCambioDesktop(double t, std::vector<genio::Elemento>& el) {
+    if (gDesktopT0 < 0) return;
+    const double x = (t - gDesktopT0 - DESKTOP_FERMO) / DESKTOP_SFUMA;
+    if (x >= 1) { for (auto& f : gFotoDesktop) f.foto.libera(); gFotoDesktop.clear(); gDesktopT0 = -1; return; }   // (prima di aggiungerle)
+    const double alfa = 1.0 - morbido(x);
+    for (auto& f : gFotoDesktop) { genio::Elemento e{&f.foto, f.rc, f.rc, 0.0, alfa}; e.raggio = 0; el.push_back(e); }
+}
+
 static void elementiZoom(Anim& a, double pv, double pl, double alfa, std::vector<genio::Elemento>& el, double contrazione = 0);
 static void avviaZoom(HWND h, InfoFinestra& i);
 
@@ -2817,6 +2857,7 @@ static void passo(double t) {
     passoAperture(t);
     passoApertureComposte(t, elementi);
     passoChiusure(t, elementi);
+    elementiCambioDesktop(t, elementi);   // (per ultimo: la foto del desktop di prima copre tutto, sotto il dock)
     bool miniature = false;
     for (auto& a : gAnim) if (a.thumb && !a.vetrina) miniature = true;   // quelle con la finestrella sua non usano l'overlay
     mostraOverlay(miniature);
@@ -2830,7 +2871,7 @@ static void passo(double t) {
         // finite le animazioni l'overlay va sempre svuotato e nascosto, anche se in questo passo ha appena disegnato
         // (anche le coperture delle finestre nuove ancora da rendere trasparenti tengono l'overlay: prima venivano
         // svuotate nello stesso fotogramma in cui erano disegnate, R20261121-001054-S16)
-        if (gGenio.visibile && ((gAnim.empty() && gGelatine.empty() && !chiusureAttive() && !copertureAttive() && !apertureComposteAttive()) || (elementi.empty() && !serveGenio))) { gGenio.svuota(); gGenio.mostra(false); }
+        if (gGenio.visibile && ((gAnim.empty() && gGelatine.empty() && !chiusureAttive() && !copertureAttive() && !apertureComposteAttive() && !cambioDesktopAttivo()) || (elementi.empty() && !serveGenio))) { gGenio.svuota(); gGenio.mostra(false); }
     }
 }
 
@@ -4042,6 +4083,16 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
                     return 1;
                 }
             }
+            // Ctrl+Win+Sinistra/Destra (cambio di desktop virtuale): la freccia si trattiene finche' FluidWin ha
+            // fotografato il desktop di prima, poi la rimanda lui (vedi cambioDesktop). Ripetizioni e rilascio della
+            // freccia li prende gFrecciaPresa, qui sopra; Win e Ctrl passano come sempre
+            if (gWinGiu && giu && (k->vkCode == VK_LEFT || k->vkCode == VK_RIGHT) && viva && gLauncherTasto &&
+                (GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
+                gFrecciaPresa = k->vkCode;
+                gWinConAltro = true; gWinMaschera = true;   // (Win lasciato prima della freccia rimandata: niente Start)
+                PostMessageW(gMessaggi, WM_CAMBIO_DESKTOP, k->vkCode, 0);
+                return 1;
+            }
             // Win+Sinistra/Destra con l'affiancamento di FluidWin: li fa lui (vedi suAffiancaTasto), Windows non li vede
             if (gWinGiu && giu && (k->vkCode == VK_LEFT || k->vkCode == VK_RIGHT) && viva &&
                 !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
@@ -4381,6 +4432,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_SINISTRO) { suSinistro(w, POINT{GET_X_LPARAM(l), GET_Y_LPARAM(l)}); return 0; }
     if (m == WM_ZOOM_TASTO) { suZoomTasto((UINT)w, (HWND)l); return 0; }
     if (m == WM_AFFIANCA_TASTO) { if (w == 2) riquadroDaTastiera((HWND)l); else suAffiancaTasto(w != 0, (HWND)l); return 0; }
+    if (m == WM_CAMBIO_DESKTOP) { cambioDesktop((UINT)w); return 0; }
     if (m == WM_AGGIORNA) { suAggiorna(w, l); return 0; }
     switch (m) {
         case WM_TRAY:
@@ -4799,13 +4851,13 @@ static LONG WINAPI suCrash(EXCEPTION_POINTERS*) { ripristinaTutte(); return EXCE
 // fotogrammi): serve un altro passo, che lo svuota e lo nasconde. Prima restava l'ultima foto ferma nell'overlay
 // fino all'animazione successiva (R20261114-011820-S7)
 static bool overlayDaSvuotare() { return gGenioOk && gGenio.visibile; }
-static bool daDisegnare() { return !gAnim.empty() || !gGelatine.empty() || !gAperture.empty() || apertureComposteAttive() || chiusureAttive() || copertureAttive() || overlayDaSvuotare() || (gDockOk && gDock.serveFotogramma()); }
+static bool daDisegnare() { return !gAnim.empty() || !gGelatine.empty() || !gAperture.empty() || apertureComposteAttive() || chiusureAttive() || copertureAttive() || cambioDesktopAttivo() || overlayDaSvuotare() || (gDockOk && gDock.serveFotogramma()); }
 
 static void unFotogramma() {
     gBattito = GetTickCount64();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
     const double t = tempoProssimoFotogramma();
-    if (!gAnim.empty() || !gGelatine.empty() || !gAperture.empty() || apertureComposteAttive() || chiusureAttive() || copertureAttive() || overlayDaSvuotare()) passo(t);
+    if (!gAnim.empty() || !gGelatine.empty() || !gAperture.empty() || apertureComposteAttive() || chiusureAttive() || copertureAttive() || cambioDesktopAttivo() || overlayDaSvuotare()) passo(t);
     // il ritmo lo da' una sola attesa del vblank per fotogramma: il genio se e' a schermo, altrimenti il dock,
     // altrimenti DwmFlush
     bool atteso = gGenio.visibile && !gGenio.perso;
