@@ -572,8 +572,18 @@ inline auto Motore::posizionaLauncher() -> void {
         visualL->SetTransform(D2D1::Matrix3x2F::Identity());
         effettoL->SetOpacity(u * u * (3 - 2 * u));
         const RECT& r = rettLauncher;
-        visualL->SetClip(D2D1::RectF(float(std::max(0L, rettVetro.left - r.left)), float(std::max(0L, rettVetro.top - r.top)),
-                                     float(std::max(0L, rettVetro.right - r.left)), float(std::max(0L, rettVetro.bottom - r.top))));
+        if (vetroComposto && sfondoDock.modalitaLiquidaAttiva()) {
+            // Liquid Glass: rettVetro e' tutto l'ingombro dell'animazione fin dal primo fotogramma e non ritaglia piu'
+            // niente; si ritaglia sulla bolla che sta salendo, come il centro di controllo (posizionaPannello). Senza,
+            // nell'ultimo tratto la griglia compariva fuori dal vetro (revisione di Gemini 1.3, 29/11)
+            const D2D1_RECT_F bolla = vetroliquido::rettangoloBolla(ultimeCostantiLiquide);
+            const float ox = float(origineScenaLiquida.x - r.left), oy = float(origineScenaLiquida.y - r.top);
+            visualL->SetClip(D2D1::RectF(std::max(0.0f, bolla.left + ox), std::max(0.0f, bolla.top + oy),
+                                         std::max(0.0f, bolla.right + ox), std::max(0.0f, bolla.bottom + oy)));
+        } else {
+            visualL->SetClip(D2D1::RectF(float(std::max(0L, rettVetro.left - r.left)), float(std::max(0L, rettVetro.top - r.top)),
+                                         float(std::max(0L, rettVetro.right - r.left)), float(std::max(0L, rettVetro.bottom - r.top))));
+        }
         dcomp->Commit();
         return;
     }

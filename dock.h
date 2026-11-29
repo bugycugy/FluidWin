@@ -4053,6 +4053,10 @@ private:
                                            pieno.right - pieno.left, pieno.bottom - pieno.top);
                 }
             }
+            // GPU persa (driver riavviato, TDR): non si ripiega sull'acrilico, FluidWin si riavvia al prossimo giro del
+            // timer (gpuPersa) e ricrea Liquid Glass; prima per quel mezzo secondo si distruggeva il vetro per niente
+            // (revisione di Gemini 1.2, 29/11)
+            if (!okComposizione && gpuPersa()) { scrivi("vetro del dock: GPU persa, si aspetta il riavvio"); return; }
             if (!okComposizione) {
                 scrivi("vetro del dock: aggiornamento composizione fallito, uso acrilico di Windows");
                 const bool daMostrare = IsWindowVisible(h) || GetPropW(h, VETRO_FUORI);

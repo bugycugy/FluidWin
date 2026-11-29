@@ -23,14 +23,15 @@ inline auto Motore::pannelloDaDisegnare() const -> bool {
 inline auto Motore::creaPannello(HINSTANCE inst) -> bool {
     leggiTaraturaLaboratorio();
     PWMAX = std::ceil(336 * dpi); PHMAX = std::ceil(760 * dpi);
-    const int larghezzaMonitor = schermo.right - schermo.left;
     // La swap chain del pannello ospita solo i controlli (fino a LARGHEZZA_IMPOSTAZIONI = 780 o alla soglia del dock
     // unito + margine impostazioni): il vetro Liquid Glass usa la propria superficie separata su HWND vetro.
     const int maxLogico = (int)std::ceil(std::max({LARGHEZZA_IMPOSTAZIONI,
                                                    sogliaSplitDock + larghezzaExtraImpostazioni,
                                                    larghezzaIdealeCentro + larghezzaExtraImpostazioni}) * dpi);
-    larghezzaSuperficieCentro = (UINT)std::clamp(std::min(larghezzaMonitor, maxLogico),
-                                                 (int)PWMAX, (int)D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
+    // (non limitata alla larghezza dello schermo dell'avvio: il dock puo' passare su uno schermo piu' largo con la
+    // stessa scala, senza riavvio, e le impostazioni restavano strette; lo schermo corrente lo considera il
+    // posizionamento, allineaPannelloAlDock. Revisione di Gemini 1.6, 29/11)
+    larghezzaSuperficieCentro = (UINT)std::clamp(maxLogico, (int)PWMAX, (int)D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
     WNDCLASSW wp{}; wp.lpfnWndProc = procPannello; wp.hInstance = inst; wp.lpszClassName = L"FluidWin.Pannello";
     wp.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassW(&wp);
@@ -158,7 +159,22 @@ inline auto Motore::apriPannello(int tipo) -> void {
             const LONG extraH = std::lround(260.0f * dpi);
             InflateRect(&areaCattura, extraW, extraH);
             IntersectRect(&areaCattura, &areaCattura, &schermo);
-            sfondoDock.catturaSfondoLente(areaCattura, baseVetroCentro);
+            // Da escludere non solo il fondo del dock ma tutta la fascia delle sue icone: col mouse sul dock quelle
+            // ingrandite dalla lente e l'etichetta sporgono oltre il fondo, e la riga "pulita" copiata al loro posto
+            // passava dentro un'icona, spalmata poi su tutta la sagoma (fascia 1301-1384 contro un fondo da 1384, misurato;
+            // revisione di Gemini 1.4b, 29/11). Lungo il dock: meta' fascia, quanto sporge al massimo un'icona ingrandita
+            RECT escludi = baseVetroCentro, ri{};
+            if (icone && GetWindowRect(icone, &ri)) {
+                const LONG fascia = verticale() ? ri.right - ri.left : ri.bottom - ri.top;
+                switch (lato) {
+                    case 1:  escludi.bottom = std::max(escludi.bottom, ri.bottom); break;
+                    case 2:  escludi.right = std::max(escludi.right, ri.right); break;
+                    case 3:  escludi.left = std::min(escludi.left, ri.left); break;
+                    default: escludi.top = std::min(escludi.top, ri.top);
+                }
+                if (verticale()) InflateRect(&escludi, 0, fascia / 2); else InflateRect(&escludi, fascia / 2, 0);
+            }
+            sfondoDock.catturaSfondoLente(areaCattura, escludi);
         }
     }
     posizionaPannello(0);

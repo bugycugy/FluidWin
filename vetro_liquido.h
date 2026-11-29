@@ -662,7 +662,9 @@ public:
         if (!pronto() || w < 2 || h < 2) return false;
         const UINT uw = (UINT)std::clamp(w, 16, 4096);
         const UINT uh = (UINT)std::clamp(h, 16, 4096);
-        if (scLente && scMaschera && uw <= capW && uh <= capH) return true;
+        // (anche le viste: se una creazione era fallita, senza questo controllo si rispondeva "pronto" per sempre e il
+        // vetro non si disegnava piu' fino al riavvio; revisione di Gemini 1.1, 29/11)
+        if (scLente && scMaschera && rtvLente && rtvMaschera && uw <= capW && uh <= capH) return true;
 
         // Crescita con piccolo margine per non riallocare a ogni singolo pixel durante un'animazione
         const UINT nw = std::min(4096u, std::max(uw, (capW * 5) / 4 + 64));
@@ -699,12 +701,15 @@ public:
                 return false;
             }
         }
-        capW = nw; capH = nh;
         ComPtr<ID3D11Texture2D> b0, b1;
         if (FAILED(scLente->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(b0.GetAddressOf()))) ||
             FAILED(scMaschera->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(b1.GetAddressOf()))) ||
             FAILED(dev->CreateRenderTargetView(b0.Get(), nullptr, &rtvLente)) ||
-            FAILED(dev->CreateRenderTargetView(b1.Get(), nullptr, &rtvMaschera))) return false;
+            FAILED(dev->CreateRenderTargetView(b1.Get(), nullptr, &rtvMaschera))) {
+            rtvLente.Reset(); rtvMaschera.Reset(); capW = capH = 0;   // al prossimo fotogramma si riprova da capo
+            return false;
+        }
+        capW = nw; capH = nh;   // (solo a superfici e viste pronte)
         return true;
     }
 
