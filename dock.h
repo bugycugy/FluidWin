@@ -4677,7 +4677,10 @@ public:
         const std::wstring exe = exeInEsecuzione(a.size() > 4 && a.compare(a.size() - 4, 4, L".exe") == 0 ? a : a + L".exe");
         if (!exe.empty()) {
             if (registro) scrivi("musica: clic, app senza finestre riaperta dal suo exe");
-            ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            // nella cartella del suo exe e con le maiuscole vere, come apriVoce (#39: senza, partiva nella cartella di
+            // lavoro di FluidWin, System32 quando parte con Windows; audit 1.5.0 B-05)
+            const std::wstring vero = percorsoVero(exe), dir = cartellaDi(vero);
+            ShellExecuteW(nullptr, L"open", vero.c_str(), nullptr, dir.empty() ? nullptr : dir.c_str(), SW_SHOWNORMAL);
         } else if (registro) scrivi("musica: clic, app che suona non trovata");
     }
 private:
