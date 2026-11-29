@@ -268,6 +268,14 @@ private:
     int attesa = 0, fuori = 0, pulsanteSopra = -1;
     bool sopraX = false, mouseDentro = false;
     ULONGLONG tCima = 0;
+    HWND fgCima = nullptr;
+    bool giuCima = false;
+    UINT periodoControllo = 0;
+    void impostaTimerControllo(UINT ms) {
+        if (!fin || !visibile || ms == periodoControllo) return;
+        periodoControllo = ms;
+        SetTimer(fin, 2, ms, nullptr);
+    }
     // il mouse sopra conta solo col notch fisso: a scomparsa musica e timer li controlla il dock, e passare sopra una
     // notifica non deve lasciare aperta la musica quando la notifica finisce
     bool sopraVale() const { return sopra && abilitato; }
@@ -282,13 +290,16 @@ private:
         if (si == visibile) return;
         visibile = si;
         if (si) {
-            KillTimer(fin, 2); SetTimer(fin, 2, 50, nullptr);   // mouse, musica, scadenze
+            periodoControllo = 0;
+            impostaTimerControllo(abilitato ? 50 : 250);   // mouse, musica, scadenze (lento se a scomparsa a riposo)
             sincronizzaSegni();   // (cambiati mentre era nascosto: controlla non girava)
             bersagli(true); ridisegna();
             ShowWindow(fin, SW_SHOWNOACTIVATE);
             SetWindowPos(fin, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            fgCima = GetForegroundWindow(); giuCima = abilitato;
         } else {
-            KillTimer(fin, 2); vetro::fermaBattito(fin, 1); animando = false;
+            KillTimer(fin, 2); periodoControllo = 0; giuCima = false;
+            vetro::fermaBattito(fin, 1); animando = false;
             sopra = false; attesa = 0; cliccabile(false);
             finisciNotifica(); fineVolume = 0; fineAvviso = 0;
             ShowWindow(fin, SW_HIDE);
@@ -415,7 +426,9 @@ private:
     }
 
     void anima() {
-        if (!visibile || animando) return;
+        if (!visibile) return;
+        impostaTimerControllo(50);
+        if (animando) return;
         animando = true; tPrec = adesso();
         vetro::battito(fin, 1);
     }
@@ -488,14 +501,28 @@ private:
         if (sensori::Sensori::io().versione != versioneSensori) { versioneSensori = sensori::Sensori::io().versione; ridisegnare = true; bersagli(); anima(); }
         // lunetta (non disturbare) e tazzina (tieni sveglio)
         if (sincronizzaSegni()) { bersagli(); anima(); }
-        // mouse
-        POINT p; GetCursorPos(&p);
         RECT c = corpo();
+        const bool giu = c.bottom > c.top + 2;
+        const bool tasti = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0;
+        // Notch "a scomparsa" tutto rientrato sopra il bordo e senza eventi ne' tasti premuti: niente sondaggio del
+        // cursore ne' SetWindowPos, e il timer scende a 250 ms (basta per aggiornare musicaOra del dock e sveglia timer)
+        if (!abilitato && !giu && !animando && !tasti && !sondaFile && !trascinoMio && !notificaAttiva &&
+            t >= fineVolume && t >= fineAvviso && aRiposo(scena) && aRiposo(scenaVoluta())) {
+            if (sopra || attesa || pulsanteSopra != -1 || sopraX || mouseDentro) {
+                sopra = false; attesa = 0; pulsanteSopra = -1; sopraX = false; mouseDentro = false;
+            }
+            cliccabile(false);
+            giuCima = false;
+            impostaTimerControllo(250);
+            return;
+        }
+        impostaTimerControllo(50);
+        // mouse
+        POINT p{}; GetCursorPos(&p);
         const int m = (int)(4 * dpi);
         RECT largo = {c.left - m, c.top, c.right + m, c.bottom + m};
         if (basso) largo = {c.left - m, c.top - m, c.right + m, c.bottom};   // (in basso si allarga verso l'alto)
-        const bool dentro = c.bottom > c.top + 2 && PtInRect(&largo, p) != FALSE;   // (salito sopra il bordo: mai)
-        const bool tasti = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) || (GetAsyncKeyState(VK_RBUTTON) & 0x8000);
+        const bool dentro = giu && PtInRect(&largo, p) != FALSE;   // (salito sopra il bordo: mai)
         // col mouse fermo sopra per un attimo (senza tasti: non mentre si trascina una finestra) si apre
         if (!sopra) {
             attesa = dentro && !tasti ? attesa + 1 : 0;
@@ -518,7 +545,6 @@ private:
         // con il tasto premuto e il mouse sul notch (un file trascinato da Esplora file) il notch si fa trovare dal
         // trascinamento: trasparente al mouse, Windows non glielo darebbe mai
         // (a scomparsa, salito sopra il bordo: mai cliccabile, la cima dello schermo resta alle finestre)
-        const bool giu = c.bottom > c.top + 2;
         const RECT zona = zonaFile();
         const bool vicino = !abilitato && modoAtt == NORMALE && tasti && PtInRect(&zona, p);
         if (vicino != sondaFile) { sondaFile = vicino; ridisegnare = true; }
@@ -533,8 +559,17 @@ private:
         if (ridisegnare && !animando) ridisegna();
         // le barrette della musica si muovono: si ridisegna solo il loro rettangolino (tutto il notch costava ~3% di CPU)
         else if (brano.suona && (scena == MUSICA || scena == APERTO) && !animando && salita() < 0.5) ridisegnaBarrette();
-        // ogni 2 s di nuovo in cima (un'app sempre in primo piano aperta dopo poteva coprirlo)
-        if (GetTickCount64() - tCima > 2000) { tCima = GetTickCount64(); SetWindowPos(fin, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); }
+        // ogni 2 s di nuovo in cima solo se il notch e' in vista ed e' cambiata la finestra in primo piano (o e' appena sceso)
+        const bool inVista = giu || sondaFile || trascinoMio;
+        if (inVista && GetTickCount64() - tCima > 2000) {
+            tCima = GetTickCount64();
+            const HWND fg = GetForegroundWindow();
+            if (!giuCima || fg != fgCima) {
+                fgCima = fg;
+                SetWindowPos(fin, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
+        giuCima = inVista;
     }
 
     // ---- disposizione dei contenuti (coordinate della finestra) ----

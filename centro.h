@@ -5,35 +5,11 @@
 namespace dock {
 
 // ---- pannelli in stile iOS (al posto di quelli di Windows, che si agganciano alla barra e la fanno risalire) ----
+// Tutte le viste del centro di controllo vivono in un'unica finestra (pannello / vetroPannello).
 
-// ---- due schede, come carte: 0 = centro di controllo (anche widget e app in background), 1 = notifiche ----
+inline auto Motore::schedaFinestra(HWND h) const -> bool { return h && (h == pannello || h == vetroPannello); }
 
-// ---- viste del centro di controllo, tutte nella stessa finestra ----
-
-inline auto Motore::scambiaScheda() -> void {
-    Scheda& a = altra;
-    std::swap(pannello, a.pannello); std::swap(vetroPannello, a.vetroPannello); std::swap(scP, a.scP); std::swap(targetP, a.targetP);
-    std::swap(visualP, a.visualP); std::swap(effettoP, a.effettoP); std::swap(bersaglioP, a.bersaglioP);
-    std::swap(pannelloTipo, a.pannelloTipo); std::swap(pannelloChiuso, a.pannelloChiuso);
-    std::swap(pDirty, a.pDirty); std::swap(pAnimazione, a.pAnimazione); std::swap(pChiusura, a.pChiusura); std::swap(pMouseDentro, a.pMouseDentro);
-    std::swap(trascinaVolume, a.trascinaVolume); std::swap(trascinaLum, a.trascinaLum);
-    std::swap(pT0, a.pT0); std::swap(pChiusoT, a.pChiusoT); std::swap(pK, a.pK); std::swap(PW, a.PW); std::swap(PH, a.PH);
-    std::swap(pDissolvi, a.pDissolvi); std::swap(pDissT0, a.pDissT0); std::swap(pOpContenuto, a.pOpContenuto);
-    std::swap(rettPannello, a.rettPannello); std::swap(elementi, a.elementi); std::swap(evidP, a.evidP);
-    std::swap(pSopra, a.pSopra); std::swap(pPremuto, a.pPremuto);
-    std::swap(posDietro, a.posDietro); std::swap(posObj, a.posObj); std::swap(gira, a.gira); std::swap(davanti, a.davanti); std::swap(chiudiAlle, a.chiudiAlle);
-}
-
-inline auto Motore::usa(int slot) -> void { if (slot != slotCorrente) { scambiaScheda(); slotCorrente = slot; } }
-
-// una sola finestra per tutto il centro di controllo: le notifiche non sono piu' una carta a parte
-inline auto Motore::slotDiTipo(int) -> int { return 0; }
-
-inline auto Motore::slotDiFinestra(HWND h) const -> int { return (h == pannello || h == vetroPannello) ? slotCorrente : 1 - slotCorrente; }
-
-inline auto Motore::schedaFinestra(HWND h) const -> bool { return h && (h == pannello || h == vetroPannello || h == altra.pannello || h == altra.vetroPannello); }
-
-inline auto Motore::nessunaScheda() const -> bool { return pannelloTipo == P_NESSUNO && altra.pannelloTipo == P_NESSUNO; }
+inline auto Motore::nessunaScheda() const -> bool { return pannelloTipo == P_NESSUNO; }
 
 inline auto Motore::adesso() -> double {
     static const double f = [] { LARGE_INTEGER q; QueryPerformanceFrequency(&q); return (double)q.QuadPart; }();
@@ -41,15 +17,20 @@ inline auto Motore::adesso() -> double {
 }
 
 inline auto Motore::pannelloDaDisegnare() const -> bool {
-    return (pannelloTipo != P_NESSUNO && (pDirty || pAnimazione)) || (altra.pannelloTipo != P_NESSUNO && (altra.pDirty || altra.pAnimazione));
+    return pannelloTipo != P_NESSUNO && (pDirty || pAnimazione);
 }
 
-inline auto Motore::creaPannello(HINSTANCE inst, bool principale) -> bool {
+inline auto Motore::creaPannello(HINSTANCE inst) -> bool {
+    leggiTaraturaLaboratorio();
     PWMAX = std::ceil(336 * dpi); PHMAX = std::ceil(760 * dpi);
-    if (principale) {
-        const int larghezzaMonitor = schermo.right - schermo.left;
-        larghezzaSuperficieCentro = std::clamp(larghezzaMonitor, (int)PWMAX, (int)D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
-    }
+    const int larghezzaMonitor = schermo.right - schermo.left;
+    // La swap chain del pannello ospita solo i controlli (fino a LARGHEZZA_IMPOSTAZIONI = 780 o alla soglia del dock
+    // unito + margine impostazioni): il vetro Liquid Glass usa la propria superficie separata su HWND vetro.
+    const int maxLogico = (int)std::ceil(std::max({LARGHEZZA_IMPOSTAZIONI,
+                                                   sogliaSplitDock + larghezzaExtraImpostazioni,
+                                                   larghezzaIdealeCentro + larghezzaExtraImpostazioni}) * dpi);
+    larghezzaSuperficieCentro = (UINT)std::clamp(std::min(larghezzaMonitor, maxLogico),
+                                                 (int)PWMAX, (int)D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION);
     WNDCLASSW wp{}; wp.lpfnWndProc = procPannello; wp.hInstance = inst; wp.lpszClassName = L"FluidWin.Pannello";
     wp.hCursor = LoadCursor(nullptr, IDC_ARROW);
     RegisterClassW(&wp);
@@ -64,7 +45,7 @@ inline auto Motore::creaPannello(HINSTANCE inst, bool principale) -> bool {
     if (SUCCEEDED(hr)) hr = ad->GetParent(__uuidof(IDXGIFactory2), (void**)&fab);
     if (SUCCEEDED(hr)) {
         DXGI_SWAP_CHAIN_DESC1 sd{};
-        sd.Width = principale ? larghezzaSuperficieCentro : (UINT)PWMAX;
+        sd.Width = larghezzaSuperficieCentro;
         sd.Height = (UINT)PHMAX; sd.Format = DXGI_FORMAT_B8G8R8A8_UNORM; sd.SampleDesc.Count = 1;
         sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; sd.BufferCount = 2;
         sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; sd.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
@@ -88,14 +69,9 @@ inline auto Motore::creaPannello(HINSTANCE inst, bool principale) -> bool {
 }
 
 inline auto Motore::apriPannello(int tipo) -> void {
-    const int slot = slotDiTipo(tipo);
-    usa(1 - slot);
-    const bool altraAperta = pannelloTipo != P_NESSUNO && !pChiusura;
-    usa(slot);
     if (pDissolvi < 0) nascondiPannello();   // stava svanendo verso le impostazioni: si riapre da capo
     if (pannelloTipo == tipo && !pChiusura) {
-        if (!davanti && altraAperta) { mescola(slot); return; }   // era dietro: torna davanti girando da sinistra
-        chiudiPannello(); return;                                   // era davanti: si chiude
+        chiudiPannello(); return;
     }
     // si sta chiudendo: torna indietro dal punto in cui e' (prima ripartiva da zero, e per 0,3 s dopo la chiusura i
     // clic si ignoravano). Stessa curva dell'apertura, ripresa dalla stessa altezza
@@ -106,11 +82,12 @@ inline auto Motore::apriPannello(int tipo) -> void {
         pT0 = adesso() - x * durataAperturaCentro();
         pChiusura = false; pAnimazione = true; pDirty = true;
         SetForegroundWindow(pannello);
-        ordinaSchede(); usa(slot);
+        ordinaPannello();
         return;
     }
-    if (tipo == P_CONTROLLO) { leggiTaraturaLaboratorio(); leggiUscita(); sis.avvia(); sis.rileggi(); }
+    if (tipo == P_CONTROLLO) { leggiTaraturaLaboratorio(); sincronizzaControllo(); }
     pannelloTipo = tipo; pChiusura = false; pT0 = adesso(); pK = -1;
+    aggiornaTimerBordo();
     dirty = true;   // il dock risale subito con il pannello (aperto anche dal notch o da Win+N: senza, aspettava il suo timer)
     pSopra = pPremuto = -1; evidP.clear(); trascinaVolume = false; pMouseDentro = false;
     PW = PWMAX;
@@ -184,15 +161,12 @@ inline auto Motore::apriPannello(int tipo) -> void {
             sfondoDock.catturaSfondoLente(areaCattura, baseVetroCentro);
         }
     }
-    posDietro = posObj = 0; gira = false; davanti = true; chiudiAlle = -1;
     posizionaPannello(0);
     ShowWindow(vetroPannello, centroDalDock ? SW_HIDE : SW_SHOWNOACTIVATE);
     ShowWindow(pannello, SW_SHOW);
     if (registro) { char b[120]; snprintf(b, 120, "pannello %d aperto: visibile %d, rett %ld,%ld-%ld,%ld", tipo, (int)IsWindowVisible(pannello), rettPannello.left, rettPannello.top, rettPannello.right, rettPannello.bottom); scrivi(b); }
-    // l'altra carta, se e' aperta, va dietro: un po' piu' piccola, se ne vede solo il bordo sinistro
-    if (altraAperta) { usa(1 - slot); davanti = false; posObj = 1; gira = false; chiudiAlle = -1; pAnimazione = true; usa(slot); }
     prendiFuoco(pannello);   // (come il launcher: senza il primo piano il controllo di sicurezza lo richiudeva dopo 0,6 s)
-    ordinaSchede(); usa(slot);
+    ordinaPannello();
     pT0 = adesso();
     pDirty = true;
 }
@@ -205,7 +179,7 @@ inline auto Motore::preparaVista(int tipo) -> void {
         wCitta = false; wK = 0; wUnitaPos = -1; wTesto.clear(); wCercato.clear(); wLuoghi.clear(); wStato = widget::R_VUOTA; wSel = 0;
     }
     else if (tipo == P_NOTIFICHE) chiediNotifiche();   // si apre subito con l'ultimo elenco, il nuovo arriva dal thread
-    else if (tipo == P_CONTROLLO) { leggiUscita(); sis.avvia(); sis.rileggi(); }
+    else if (tipo == P_CONTROLLO) sincronizzaControllo();
     else if (tipo == P_MIXER) mix.leggi();
     else if (tipo == P_APPUNTI) versioneAppunti = appunti::Cronologia::io().versione;
     else if (tipo == P_WIFI) { wlan.avvia(); wlan.cerca(); wlCercataT = adesso(); copiaWifi(); }   // (il thread parte alla prima apertura)
@@ -225,7 +199,7 @@ inline auto Motore::altezzaVista(int tipo) const -> float {
     h = std::min(h, altezzaMassimaP());
     // dock ai lati (solo modalita' corta unita): ogni vista prende tutta l'altezza del vetro del dock (il centro di controllo,
     // ingrandito di scalaLato, la riempie; le altre si allungano). Nella modalita' separata (centroSeparato) mantiene le sue proporzioni!
-    if (slotCorrente == 0 && centroDalDock && !centroSeparato && verticale()) {
+    if (centroDalDock && !centroSeparato && verticale()) {
         if (tipo == P_CONTROLLO) h = std::round(altezzaControllo() * scalaLato);
         const float vetroH = std::min({float(baseVetroCentro.bottom - baseVetroCentro.top), altezzaMassimaP(), PHMAX});
         h = std::min(std::max(h, vetroH), PHMAX);
@@ -253,74 +227,23 @@ inline auto Motore::tornaIndietro() -> void { if (pannelloTipo != P_CONTROLLO &&
 
 inline auto Motore::inTransizione() const -> bool { return tVista >= 0; }
 
-// La carta dietro torna davanti: esce a sinistra, passa sopra l'altra a meta' strada e si rimette al suo posto
-// (in senso antiorario); l'altra intanto scivola dietro
-inline auto Motore::mescola(int slot) -> void {
-    usa(slot);
-    if (pannelloTipo == P_NESSUNO || pChiusura || davanti) return;
-    posObj = 0; gira = true; pAnimazione = true; pDirty = true; chiudiAlle = -1;
-    usa(1 - slot); posObj = 1; gira = false; pAnimazione = true;
-    usa(slot);
-    SetForegroundWindow(pannello);
-    ordinaSchede(); usa(slot);   // l'attivazione la porterebbe subito in cima: resta sotto fino a meta' giro
-}
-
-// ordine delle finestre: la carta davanti (contenuto, poi il suo vetro), poi quella dietro
-inline auto Motore::ordinaSchede() -> void {
-    usa(0); const bool primaZero = davanti || altra.pannelloTipo == P_NESSUNO;
-    HWND c0 = pannello, v0 = vetroPannello, c1 = altra.pannello, v1 = altra.vetroPannello;
-    HWND a = primaZero ? c0 : c1, av = primaZero ? v0 : v1, b = primaZero ? c1 : c0, bv = primaZero ? v1 : v0;
+// ordine delle finestre: il contenuto del pannello davanti, subito sotto il suo vetro
+inline auto Motore::ordinaPannello() -> void {
     const UINT f = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-    SetWindowPos(a, HWND_TOPMOST, 0, 0, 0, 0, f);
-    SetWindowPos(av, a, 0, 0, 0, 0, f);
-    SetWindowPos(b, av, 0, 0, 0, 0, f);
-    SetWindowPos(bv, b, 0, 0, 0, 0, f);
+    if (pannello) SetWindowPos(pannello, HWND_TOPMOST, 0, 0, 0, 0, f);
+    if (vetroPannello && pannello) SetWindowPos(vetroPannello, pannello, 0, 0, 0, 0, f);
 }
 
-// a ogni fotogramma: le carte vanno verso la loro posa, partono le chiusure ritardate, chi gira passa sopra
-inline auto Motore::animaSchede() -> void {
-    const double ora = adesso();
-    for (int s : {0, 1}) {
-        usa(s);
-        if (pannelloTipo == P_NESSUNO) continue;
-        if (chiudiAlle > 0 && ora >= chiudiAlle) { chiudiAlle = -1; chiudiPannello(); usa(s); }
-        if (chiudiAlle > 0) pAnimazione = true;   // in attesa della sua chiusura
-        if (posDietro != posObj) {
-            const double passo = dtFotogramma / 0.30;
-            posDietro = std::abs(posObj - posDietro) <= passo ? posObj : posDietro + (posObj > posDietro ? passo : -passo);
-            pAnimazione = true;
-            if (posDietro == posObj) gira = false;
-        }
-    }
-    for (int s : {0, 1}) {
-        usa(s);
-        if (pannelloTipo == P_NESSUNO || !gira || davanti || posDietro > 0.5) continue;
-        davanti = true; usa(1 - s); davanti = false;   // a meta' giro passa sopra
-        ordinaSchede();
-        break;
-    }
-}
+inline auto Motore::chiudiTutte() -> void { chiudiPannello(); }
 
-// chiusura di tutte e due (clic altrove, Esc): prima quella davanti, l'altra poco dopo, ognuna con la sua animazione
-inline auto Motore::chiudiTutte() -> void {
-    int fronte = -1;
-    for (int s : {0, 1}) { usa(s); if (pannelloTipo != P_NESSUNO && !pChiusura && davanti) fronte = s; }
-    for (int s : {0, 1}) {
-        usa(s);
-        if (pannelloTipo == P_NESSUNO || pChiusura || s == fronte) continue;
-        if (fronte < 0) chiudiPannello(); else { chiudiAlle = adesso() + 0.08; pAnimazione = true; }
-    }
-    if (fronte >= 0) { usa(fronte); chiudiPannello(); }
-}
-
-inline auto Motore::nascondiSchede() -> void { for (int s : {0, 1}) { usa(s); nascondiPannello(); } }
+inline auto Motore::nascondiSchede() -> void { nascondiPannello(); }
 
 // verso le impostazioni di FluidWin: il vetro lo prende subito la loro finestra (cresce da questo rettangolo), il
 // contenuto svanisce sul posto sopra di lei. Niente rimpicciolimento verso l'icona: sembrerebbe chiudersi e basta
 inline auto Motore::cediPannello() -> void {
     if (pannelloTipo == P_NESSUNO || pChiusura || pDissolvi < 0) return;
     if (trascinaVolume || trascinaLum || trascinaMixer >= 0) { trascinaVolume = trascinaLum = false; trascinaMixer = -1; ReleaseCapture(); }
-    pDissolvi = -1; pDissT0 = adesso(); pAnimazione = true; pDirty = true; chiudiAlle = -1;
+    pDissolvi = -1; pDissT0 = adesso(); pAnimazione = true; pDirty = true;
     ShowWindow(vetroPannello, SW_HIDE);
     scrivi("centro di controllo: passa alle impostazioni");
 }
@@ -328,7 +251,6 @@ inline auto Motore::cediPannello() -> void {
 // ritorno dalle impostazioni: il centro di controllo si riapre gia' grande dove le impostazioni sono rientrate, il
 // vetro subito (prende il posto del loro) e il contenuto in dissolvenza
 inline auto Motore::riapriControllo() -> void {
-    usa(slotDiTipo(P_CONTROLLO));
     if (pannelloTipo != P_NESSUNO) nascondiPannello();   // (aperto nel frattempo, o ancora in dissolvenza)
     apriPannello(P_CONTROLLO);
     if (pannelloTipo != P_CONTROLLO) return;
@@ -347,16 +269,8 @@ inline auto Motore::chiudiPannello() -> void {
         const double esp = centroSeparato ? 1.85 : 4.0;
         xIniz = std::pow(1.0 - k, 1.0 / esp);
     }
-    pChiusura = true; pT0 = adesso() - xIniz * durataChiusuraCentro(); pDirty = true; chiudiAlle = -1;
+    pChiusura = true; pT0 = adesso() - xIniz * durataChiusuraCentro(); pDirty = true;
     if (trascinaVolume || trascinaLum || trascinaMixer >= 0) { trascinaVolume = trascinaLum = false; trascinaMixer = -1; ReleaseCapture(); }
-    // si chiude quella davanti e l'altra resta: torna davanti al suo posto (senza giro)
-    const int s = slotCorrente;
-    usa(1 - s);
-    if (pannelloTipo != P_NESSUNO && !pChiusura && chiudiAlle < 0 && !davanti) {
-        posObj = 0; gira = false; davanti = true; pAnimazione = true;
-        SetForegroundWindow(pannello);
-    }
-    usa(s);
 }
 
 // alto quanto serve; se sopra l'isola non c'e' tanto spazio, la versione compatta (vedi disegnaControllo)
@@ -381,16 +295,14 @@ inline auto Motore::altezzaControllo() const -> float {
 }
 
 inline auto Motore::nascondiPannello() -> void {
-    if (slotCorrente == 0) {
-        extraImpostazioni = velocitaExtraImpostazioni = 0;
-        salitaImpostazioni = velocitaSalitaImpostazioni = 0;
-        extraImpostazioniObiettivo = salitaImpostazioniObiettivo = 0;
-    }
-    if (slotCorrente == 0 && paginaImpostazioni) {
+    extraImpostazioni = velocitaExtraImpostazioni = 0;
+    salitaImpostazioni = velocitaSalitaImpostazioni = 0;
+    extraImpostazioniObiettivo = salitaImpostazioniObiettivo = 0;
+    if (paginaImpostazioni) {
         paginaImpostazioni = false;
         if (staccaPaginaImpostazioni) staccaPaginaImpostazioni();
     }
-    if (slotCorrente == 0 && centroDalDock) {
+    if (centroDalDock) {
         centroDalDock = false; centroSeparato = false; aperturaVetroCentro = 0;
         sfondoDock.svuotaSfondoLente();
         applicaVetroCentro();
@@ -400,10 +312,10 @@ inline auto Motore::nascondiPannello() -> void {
     if (pannelloTipo != P_NESSUNO) { pannelloChiuso = pannelloTipo; pChiusoT = adesso(); }
     if (registro && pannelloTipo != P_NESSUNO) { char b[80]; snprintf(b, 80, "pannello %d nascosto%s", pannelloTipo, pChiusura ? " (fine chiusura)" : ""); scrivi(b); }
     pannelloTipo = P_NESSUNO; pChiusura = false; pAnimazione = false; pDirty = false;
+    aggiornaTimerBordo();
     pDissolvi = 0; pOpContenuto = 1;
     dirty = true;   // pannello chiuso: il dock puo' tornare giu' (se deve)
     phVis = 0; phVel = 0; tVista = -1; vistaPrima = P_NESSUNO;
-    posDietro = posObj = 0; gira = false; davanti = true; chiudiAlle = -1;
 }
 
 // k = 0..1 (apertura). Il centro di controllo nasce piccolo sopra la sua pillola e cresce (senza piegarsi), le
@@ -442,7 +354,7 @@ inline auto Motore::allineaPannelloAlDock() -> void {
 }
 
 inline auto Motore::posizionaPannello(double k) -> void {
-    if (slotCorrente == 0 && centroDalDock) {
+    if (centroDalDock) {
         if (!verticale()) allineaPannelloAlDock();
         else {
             const float baseW = centroSeparato ? std::max((float)PWMAX, std::round(larghezzaIdealeCentro * dpi))
@@ -524,9 +436,7 @@ inline auto Motore::posizionaPannello(double k) -> void {
     visualP->SetClip(static_cast<IDCompositionClip*>(nullptr));
     const float pw = (float)(r.right - r.left), ph = (float)(r.bottom - r.top);
     D2D1::Matrix3x2F m = D2D1::Matrix3x2F::Identity();
-    float tx = 0;
-    double alfa = std::min(1.0, k * 2.2);
-    {   // nasce piccolo sopra l'icona del centro di controllo nel dock e cresce (senza piegarsi)
+    const double alfa = std::min(1.0, k * 2.2);
     {   // nasce piccolo accanto all'icona del centro di controllo nel dock e cresce (senza piegarsi), dal bordo verso il dock
         const float s = (float)(0.10 + 0.90 * k);
         const RECT ic = aSchermo(rettCentro());
@@ -534,18 +444,10 @@ inline auto Motore::posizionaPannello(double k) -> void {
         const D2D1_POINT_2F p = lato == 1 ? D2D1_POINT_2F{ax, 0} : lato == 2 ? D2D1_POINT_2F{0, ay} : lato == 3 ? D2D1_POINT_2F{pw, ay} : D2D1_POINT_2F{ax, ph};
         m = D2D1::Matrix3x2F::Scale(s, s, p);
     }
-    }
-    const float pd = (float)(posDietro * posDietro * (3 - 2 * posDietro));
-    const float sb = 1 - 0.06f * pd;
-    m = m * D2D1::Matrix3x2F::Scale(sb, sb, {pw / 2, ph / 2});
-    tx += -40 * dpi * pd;
-    if (gira) tx += -(float)(pw * 0.62 * std::sin(M_PI * posDietro));
-    alfa *= 1 - 0.18 * pd;
-    const int x = r.left + (int)std::lround(tx);
-    SetWindowPos(pannello, nullptr, x, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER);
+    SetWindowPos(pannello, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOACTIVATE | SWP_NOZORDER);
     visualP->SetTransform(m);
     const D2D1_POINT_2F a = m.TransformPoint({0, 0}), b = m.TransformPoint({pw, ph});
-    SetWindowPos(vetroPannello, nullptr, x + (int)std::lround(a.x), r.top + (int)std::lround(a.y),
+    SetWindowPos(vetroPannello, nullptr, r.left + (int)std::lround(a.x), r.top + (int)std::lround(a.y),
                  std::max(1, (int)std::lround(b.x - a.x)), std::max(1, (int)std::lround(b.y - a.y)), SWP_NOACTIVATE | SWP_NOZORDER);
     SetLayeredWindowAttributes(vetroPannello, 0, (BYTE)std::lround(std::clamp(alfa, 0.0, 1.0) * 255), LWA_ALPHA);
     effettoP->SetOpacity((float)std::clamp(alfa, 0.0, 1.0) * pOpContenuto);   // (pOpContenuto: vedi cediPannello)
@@ -556,11 +458,10 @@ inline auto Motore::posizionaPannello(double k) -> void {
 inline auto Motore::renderPannello() -> bool {
     const double ora = adesso();
     double k;
-    const bool posaInMoto = posDietro != posObj || chiudiAlle > 0;
     if (pDissolvi != 0) {   // passaggio alle impostazioni o ritorno: fermo e grande, cambia solo il contenuto
         const double x = std::clamp((ora - pDissT0) / 0.15, 0.0, 1.0);
         pOpContenuto = (float)(pDissolvi > 0 ? 1 - std::pow(1 - x, 3) : 1 - x);
-        k = 1; pAnimazione = x < 1 || posaInMoto;
+        k = 1; pAnimazione = x < 1;
         if (x >= 1 && pDissolvi < 0) { nascondiPannello(); return false; }
         if (x >= 1) pDissolvi = 0;
     } else if (!pChiusura) {
@@ -568,7 +469,7 @@ inline auto Motore::renderPannello() -> bool {
         const double x = std::clamp((ora - pT0) / durataAperturaCentro(), 0.0, 1.0);
         const double esp = (centroDalDock && centroSeparato) ? 1.85 : 4.0;
         k = 1.0 - std::pow(1.0 - x, esp);
-        pAnimazione = x < 1 || posaInMoto;
+        pAnimazione = x < 1;
     } else {
         const double x = std::clamp((ora - pT0) / durataChiusuraCentro(), 0.0, 1.0);
         if (centroDalDock) {
@@ -577,7 +478,7 @@ inline auto Motore::renderPannello() -> bool {
         } else {
             k = 1.0 - x * x;
         }
-        pAnimazione = x < 1 || posaInMoto;
+        pAnimazione = x < 1;
         if (x >= 1) { nascondiPannello(); return false; }
     }
     // altezza: va verso quella della vista con una molla appena morbida (il bordo dal lato del dock resta fermo)
@@ -587,14 +488,14 @@ inline auto Motore::renderPannello() -> bool {
     if (rettPannello.bottom - rettPannello.top != alto) {   // (col dock in alto resta fermo il bordo in alto, sotto il dock)
         if (lato == 1) rettPannello.bottom = rettPannello.top + alto; else rettPannello.top = rettPannello.bottom - alto;
     }
-    if (slotCorrente == 0 && centroDalDock) {
+    if (centroDalDock) {
         if (molla(extraImpostazioni, velocitaExtraImpostazioni,
                   paginaImpostazioni ? extraImpostazioniObiettivo : 0.0, 220, 0.96, 0.1)) pAnimazione = true;
         if (molla(salitaImpostazioni, velocitaSalitaImpostazioni,
                   (paginaImpostazioni && centroSeparato) ? salitaImpostazioniObiettivo : 0.0, 210, 0.96, 0.1)) pAnimazione = true;
     }
     posizionaPannello(k); pK = k;
-    if (paginaImpostazioni && slotCorrente == 0 && adattaPaginaImpostazioni) adattaPaginaImpostazioni();
+    if (paginaImpostazioni && adattaPaginaImpostazioni) adattaPaginaImpostazioni();
 
     // cambio di vista in corso: 0..1
     double e = 1;
@@ -613,7 +514,7 @@ inline auto Motore::renderPannello() -> bool {
     if (!centroDalDock) disegnaFondo({0.5f, 0.5f, PW - 0.5f, hv - 0.5f}, scuro);
     elementi.clear();
     dc->PushAxisAlignedClip({0, 0, PW, hv}, D2D1_ANTIALIAS_MODE_ALIASED);
-    if (paginaImpostazioni && slotCorrente == 0 && dipingiImpostazioni) {
+    if (paginaImpostazioni && dipingiImpostazioni) {
         const float u = extraImpostazioniObiettivo > 1 ? std::clamp(float(extraImpostazioni) / extraImpostazioniObiettivo, 0.f, 1.f) : 1.f;
         const float opImp = std::clamp((u - 0.12f) / 0.88f, 0.0f, 1.0f);
         if (opImp > 0.005f) {
@@ -698,7 +599,7 @@ inline auto Motore::renderPannello() -> bool {
 inline auto Motore::disegnaVista(int tipo, float h, bool scuro, D2D1_COLOR_F ink, const D2D1::Matrix3x2F& t) -> void {
     const float phSalvato = PH;
     PH = h; baseVista = t; dc->SetTransform(t);
-    const float s = (slotCorrente == 0 && centroDalDock) ? scalaLato : 1.0f;
+    const float s = centroDalDock ? scalaLato : 1.0f;
     if (tipo == P_CONTROLLO && s > 1.001f) {
         // Dock ai lati: il centro di controllo disegnato alla sua misura naturale e ingrandito di s (testi e simboli
         // restano nitidi: Direct2D li disegna gia' scalati). Se l'altezza avanza (s al massimo) si divide sopra e sotto.
@@ -764,13 +665,9 @@ inline auto Motore::disegnaTesta(int tipo, bool scuro, D2D1_COLOR_F ink) -> void
 
 inline auto Motore::aggiungi(const D2D1_RECT_F& r, Azione a, int indice) -> int { elementi.push_back({r, a, indice}); return (int)elementi.size() - 1; }
 
-// Menu sopra una scheda. Durante il suo ciclo dei messaggi l'altra scheda puo' ricevere messaggi e scambiare i
-// membri dei pannelli (usa): alla fine si torna sulla scheda di partenza
+// Menu sopra il pannello del centro di controllo
 inline auto Motore::menuScheda(const std::vector<menu::Voce>& v, POINT pt, HWND h) -> UINT {
-    const int s = slotCorrente;
-    const UINT r = menu::mostra(v, pt, h);
-    usa(s);
-    return r;
+    return menu::mostra(v, pt, h);
 }
 
 // sfondo morbido dell'elemento sotto il mouse (e piu' scuro mentre e' premuto)
@@ -901,15 +798,12 @@ inline auto Motore::rileggiMixer() -> void {
     const std::wstring prima = firma();
     mix.leggi();
     const bool cambiata = firma() != prima;
-    const int s = slotCorrente;
-    usa(0);
     if (pannelloTipo == P_MIXER && !pChiusura) {
         const float nuova = altezzaVista(P_MIXER);
         if (nuova != PH) { PH = nuova; pAnimazione = true; }
         if (cambiata) { pSopra = pPremuto = -1; trascinaMixer = -1; elementi.clear(); }
         pDirty = true;
     }
-    usa(s);
 }
 
 inline auto Motore::mixerDaMouse(float x) -> void {
@@ -1064,7 +958,7 @@ inline auto Motore::menuUscite(const D2D1_RECT_F& r) -> void {
     const UINT s = menuScheda(voci, pt, pannello);
     if (s == 1000) { chiudiPannello(); apriPagina(L"ms-settings:sound"); }
     else if (s == 1001) { chiudiPannello(); apriPagina(L"ms-settings:apps-volume"); }
-    else if (s >= 1 && s <= lista.size()) { sistema::Sistema::impostaUscita(lista[s - 1].id); leggiUscita(); leggiVolume(); rileggiMixer(); dirty = true; }
+    else if (s >= 1 && s <= lista.size()) { sistema::Sistema::impostaUscita(lista[s - 1].id); agganciaVolumeAudio(); leggiUscita(); leggiVolume(); rileggiMixer(); }
 }
 
 inline auto Motore::disegnaMixer(bool scuro, D2D1_COLOR_F ink) -> void {
@@ -1255,7 +1149,6 @@ inline auto Motore::notificheLette() -> void {
     if (vecchia) return;
     letteN = true;
     if (registro) { char b[80]; snprintf(b, 80, "notifiche lette: %zu (in %llu ms)", listaN.size(), GetTickCount64() - chiestaN); scrivi(b); }
-    usa(0);
     if (pannelloTipo != P_NOTIFICHE || pChiusura) return;
     const float nuova = altezzaVista(P_NOTIFICHE);
     if (nuova != PH) { PH = nuova; pAnimazione = true; }
@@ -1564,16 +1457,7 @@ inline auto Motore::disegnaControllo(bool scuro, D2D1_COLOR_F ink) -> void {
                 dc->DrawRoundedRectangle({{cx - w, cy - h, cx + w - 2 * dpi, cy + h}, 2 * dpi, 2 * dpi}, pennello, 1.4f * dpi);
                 dc->FillRoundedRectangle({{cx + w - 1 * dpi, cy - 2 * dpi, cx + w + 1 * dpi, cy + 2 * dpi}, 0.8f * dpi, 0.8f * dpi}, pennello);
                 if (se.inCarica) {   // fulmine
-                    ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* k = nullptr;
-                    if (SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&k))) {
-                        k->BeginFigure({cx + 1.5f * dpi, cy - 4.5f * dpi}, D2D1_FIGURE_BEGIN_FILLED);
-                        const D2D1_POINT_2F p[] = {{cx - 3 * dpi, cy + 0.8f * dpi}, {cx - 0.2f * dpi, cy + 0.8f * dpi}, {cx - 1.5f * dpi, cy + 4.5f * dpi},
-                                                   {cx + 3 * dpi, cy - 0.8f * dpi}, {cx + 0.2f * dpi, cy - 0.8f * dpi}};
-                        k->AddLines(p, 5); k->EndFigure(D2D1_FIGURE_END_CLOSED); k->Close();
-                        dc->FillGeometry(g, pennello);
-                    }
-                    if (k) k->Release();
-                    if (g) g->Release();
+                    disegnaGeo(geoFulmine.Get(), cx, cy);
                 } else {             // carica dentro la pila
                     const float l = (2 * w - 5 * dpi) * vb;
                     dc->FillRoundedRectangle({{cx - w + 1.5f * dpi, cy - h + 1.5f * dpi, cx - w + 1.5f * dpi + l, cy + h - 1.5f * dpi}, 1 * dpi, 1 * dpi}, pennello);
@@ -2026,14 +1910,7 @@ inline auto Motore::simboloTimer(float cx, float cy) -> void {
 inline auto Motore::simboloMicrofono(float cx, float cy, bool) -> void {
     const float d = dpi;
     dc->FillRoundedRectangle({{cx - 3.5f * d, cy - 9 * d, cx + 3.5f * d, cy + 2 * d}, 3.5f * d, 3.5f * d}, pennello);
-    ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* s = nullptr;
-    if (SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&s))) {
-        s->BeginFigure({cx - 6.5f * d, cy - 1 * d}, D2D1_FIGURE_BEGIN_HOLLOW);
-        s->AddArc(D2D1::ArcSegment({cx + 6.5f * d, cy - 1 * d}, {6.5f * d, 6.5f * d}, 0, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
-        s->EndFigure(D2D1_FIGURE_END_OPEN); s->Close(); s->Release();
-        dc->DrawGeometry(g, pennello, 1.5f * d, tratto);
-    }
-    if (g) g->Release();
+    disegnaGeo(geoArcoMic.Get(), cx, cy, 1.5f * d);
     linea(0, 5.5f, 0, 9, cx, cy, 1.5f);
     if (sensori::Sensori::io().micMuto) linea(-7, -8, 7, 8, cx, cy, 1.6f);
 }
@@ -2048,33 +1925,12 @@ inline auto Motore::simboloCaffe(float cx, float cy) -> void {
 }
 
 inline auto Motore::simboloLuna(float cx, float cy) -> void {
-    // falce: un cerchio meno un cerchio spostato in alto a destra
-    const float r = 7.5f * dpi;
-    ID2D1EllipseGeometry *a = nullptr, *b = nullptr; ID2D1PathGeometry* g = nullptr;
-    f2d->CreateEllipseGeometry({{cx, cy}, r, r}, &a);
-    f2d->CreateEllipseGeometry({{cx + 4.5f * dpi, cy - 3.5f * dpi}, r * 0.85f, r * 0.85f}, &b);
-    ID2D1GeometrySink* s = nullptr;
-    if (a && b && SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&s))) {
-        a->CombineWithGeometry(b, D2D1_COMBINE_MODE_EXCLUDE, nullptr, s);
-        s->Close(); s->Release();
-        dc->FillGeometry(g, pennello);
-    }
-    for (IUnknown* o : std::initializer_list<IUnknown*>{a, b, g}) if (o) o->Release();
+    disegnaGeo(geoLuna.Get(), cx, cy);
 }
 
 // goccia: il simbolo di FluidWin
 inline auto Motore::simboloGoccia(float cx, float cy) -> void {
-    ID2D1PathGeometry* g = nullptr;
-    if (FAILED(f2d->CreatePathGeometry(&g))) return;
-    ID2D1GeometrySink* s = nullptr;
-    if (FAILED(g->Open(&s))) { g->Release(); return; }
-    const float r = 6 * dpi;
-    s->BeginFigure({cx, cy - 10 * dpi}, D2D1_FIGURE_BEGIN_FILLED);
-    s->AddBezier(D2D1::BezierSegment({cx + 2 * dpi, cy - 6 * dpi}, {cx + r, cy - 2 * dpi}, {cx + r, cy + 2.5f * dpi}));
-    s->AddArc(D2D1::ArcSegment({cx - r, cy + 2.5f * dpi}, {r, r}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
-    s->AddBezier(D2D1::BezierSegment({cx - r, cy - 2 * dpi}, {cx - 2 * dpi, cy - 6 * dpi}, {cx, cy - 10 * dpi}));
-    s->EndFigure(D2D1_FIGURE_END_CLOSED); s->Close(); s->Release();
-    dc->FillGeometry(g, pennello); g->Release();
+    disegnaGeo(geoGoccia.Get(), cx, cy);
 }
 
 inline auto Motore::simboloSole(float cx, float cy) -> void {
@@ -2086,15 +1942,7 @@ inline auto Motore::simboloSole(float cx, float cy) -> void {
 }
 
 inline auto Motore::simboloEnergia(float cx, float cy) -> void {
-    ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* s = nullptr;
-    if (SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&s))) {
-        const float r = 7 * dpi, a0 = -(float)M_PI / 2 + 0.65f, a1 = -(float)M_PI / 2 - 0.65f;
-        s->BeginFigure({cx + r * std::cos(a0), cy + r * std::sin(a0)}, D2D1_FIGURE_BEGIN_HOLLOW);
-        s->AddArc(D2D1::ArcSegment({cx + r * std::cos(a1), cy + r * std::sin(a1)}, {r, r}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_LARGE));
-        s->EndFigure(D2D1_FIGURE_END_OPEN); s->Close(); s->Release();
-        dc->DrawGeometry(g, pennello, 1.9f * dpi, tratto);
-    }
-    if (g) g->Release();
+    disegnaGeo(geoArcoEnergia.Get(), cx, cy, 1.9f * dpi);
     linea(0, -9, 0, -2, cx, cy, 1.9f);
 }
 
@@ -2109,21 +1957,7 @@ inline auto Motore::simboloIngranaggio(float cx, float cy) -> void {
 
 // campanella delle notifiche: cupola, bordo in basso e batacchio
 inline auto Motore::simboloCampana(float cx, float cy) -> void {
-    ID2D1PathGeometry* g = nullptr; ID2D1GeometrySink* s = nullptr;
-    if (SUCCEEDED(f2d->CreatePathGeometry(&g)) && SUCCEEDED(g->Open(&s))) {
-        const float d = dpi;
-        s->BeginFigure({cx - 7.5f * d, cy + 4.5f * d}, D2D1_FIGURE_BEGIN_HOLLOW);
-        s->AddLine({cx - 6 * d, cy + 2.5f * d});
-        s->AddLine({cx - 6 * d, cy - 1.5f * d});
-        s->AddArc({{cx + 6 * d, cy - 1.5f * d}, {6 * d, 6.5f * d}, 0, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_ARC_SIZE_SMALL});
-        s->AddLine({cx + 6 * d, cy + 2.5f * d});
-        s->AddLine({cx + 7.5f * d, cy + 4.5f * d});
-        s->AddLine({cx - 7.5f * d, cy + 4.5f * d});
-        s->EndFigure(D2D1_FIGURE_END_CLOSED);
-        s->Close(); s->Release();
-        dc->DrawGeometry(g, pennello, 1.9f * d, tratto);
-    }
-    if (g) g->Release();
+    disegnaGeo(geoCampana.Get(), cx, cy, 1.9f * dpi);
     linea(-2.2f, 7.2f, 2.2f, 7.2f, cx, cy, 2.0f);
     linea(0, -8.6f, 0, -7.6f, cx, cy, 2.0f);
 }
@@ -2297,14 +2131,11 @@ inline auto Motore::leggiAppSfondo() -> void {
         for (auto& a : *ris) a.icona = iconaSfondo(a.exe, nullptr, a.chiaveReg.c_str());
         appSfondo = std::move(*ris);
         // pannello aperto: si allunga o si accorcia con le righe di icone (il bordo in basso resta fermo)
-        const int s = slotCorrente;
-        usa(0);
         if (pannelloTipo == P_SFONDO && !pChiusura) {
             const float nuova = altezzaVista(P_SFONDO);
             if (nuova != PH) { PH = nuova; pAnimazione = true; }   // con la molla, dal bordo in basso
             pSopra = pPremuto = -1; evidP.clear(); pDirty = true;
         }
-        usa(s);
     });
 }
 
@@ -2377,12 +2208,11 @@ inline auto Motore::leggiUscita() -> void {
 }
 
 inline auto Motore::impostaVolume(float l, bool togliMuto) -> void {
-    IAudioEndpointVolume* v = volumeDispositivo();
-    if (!v) return;
-    v->SetMasterVolumeLevelScalar(std::clamp(l, 0.0f, 1.0f), nullptr);
-    if (togliMuto) v->SetMute(FALSE, nullptr);
-    v->Release();
-    leggiVolume(); dirty = true; pDirty = true;
+    if (!volumeAttivo) agganciaVolumeAudio();
+    if (!volumeAttivo) return;
+    volumeAttivo->SetMasterVolumeLevelScalar(std::clamp(l, 0.0f, 1.0f), nullptr);
+    if (togliMuto) volumeAttivo->SetMute(FALSE, nullptr);
+    leggiVolume(); pDirty = true;
 }
 
 inline auto Motore::volumeDaMouse(float x) -> void {
@@ -2403,8 +2233,8 @@ inline auto Motore::luminositaDaMouse(float x) -> void {
 // tema cambiato (dal centro di controllo o dalle Impostazioni): i vetri seguono il chiaro/scuro
 inline auto Motore::aggiornaTemaVetri() -> void {
     BOOL s = temaScuro(true);
-    for (HWND v : {vetro, vetroStato, vetroOra, vetroPannello, altra.vetroPannello, vetroLauncher}) if (v) DwmSetWindowAttribute(v, DWMWA_USE_IMMERSIVE_DARK_MODE, &s, sizeof(s));
-    dirty = true; pDirty = true; altra.pDirty = true; lDirty = true;
+    for (HWND v : {vetro, vetroPannello, vetroLauncher}) if (v) DwmSetWindowAttribute(v, DWMWA_USE_IMMERSIVE_DARK_MODE, &s, sizeof(s));
+    dirty = true; pDirty = true; lDirty = true;
 }
 
 inline auto Motore::apriPagina(const wchar_t* uri) -> void { ShellExecuteW(nullptr, L"open", uri, nullptr, nullptr, SW_SHOWNORMAL); }
@@ -2582,10 +2412,10 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
         case A_APPUNTI_VOCE: if (appunti::Cronologia::io().ricopia((UINT)e.indice)) chiudiPannello(); break;   // di nuovo negli appunti
         case A_APPUNTI_TOGLI: appunti::Cronologia::io().togli((UINT)e.indice); break;
         case A_APPUNTI_SVUOTA: appunti::Cronologia::io().svuota(); break;
-        case A_MIXER_MUTO:   mix.muto(e.indice / 1000, e.indice % 1000 - 1); leggiVolume(); pDirty = true; dirty = true; break;
+        case A_MIXER_MUTO:   mix.muto(e.indice / 1000, e.indice % 1000 - 1); leggiVolume(); pDirty = true; break;
         case A_MIXER_PRED: {
             const size_t u = e.indice / 1000;
-            if (u < mix.uscite.size()) { sistema::Sistema::impostaUscita(mix.uscite[u].id); leggiUscita(); leggiVolume(); rileggiMixer(); dirty = true; }
+            if (u < mix.uscite.size()) { sistema::Sistema::impostaUscita(mix.uscite[u].id); agganciaVolumeAudio(); leggiUscita(); leggiVolume(); rileggiMixer(); }
             break;
         }
         case A_SCHERMO:      chiudiPannello(); apriPagina(L"ms-settings:display"); break;
@@ -2614,9 +2444,9 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
             listaN.clear(); ricaricaNotifiche(); break;
         case A_IMPOST_NOTIFICHE: chiudiPannello(); apriPagina(permessoN ? L"ms-settings:notifications" : L"ms-settings:privacy-notifications"); break;
         case A_MUTO: {
-            IAudioEndpointVolume* v = volumeDispositivo();
-            if (v) { BOOL m = FALSE; v->GetMute(&m); v->SetMute(!m, nullptr); v->Release(); }
-            leggiVolume(); dirty = true; pDirty = true;
+            if (!volumeAttivo) agganciaVolumeAudio();
+            if (volumeAttivo) { BOOL m = FALSE; volumeAttivo->GetMute(&m); volumeAttivo->SetMute(!m, nullptr); }
+            leggiVolume(); pDirty = true;
             break;
         }
         case A_VOLUME: break;
@@ -2635,11 +2465,7 @@ inline auto Motore::elementoIn(float x, float y) const -> int {
 
 inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l) {
     Motore* d = gIstanza();
-    if (!d) return DefWindowProcW(h, m, w, l);
-    // da qui in poi si lavora sulla scheda di questa finestra. Una finestra non ancora registrata (in creazione:
-    // CreateWindowEx manda gia' dei messaggi) non deve scambiare niente
-    if (h == d->altra.pannello) d->usa(1 - d->slotCorrente);
-    else if (h != d->pannello) return DefWindowProcW(h, m, w, l);
+    if (!d || h != d->pannello) return DefWindowProcW(h, m, w, l);
     if (d->paginaImpostazioni && d->ingressoImpostazioni &&
         ((m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || m == WM_KEYDOWN || m == WM_MOUSELEAVE || m == WM_CAPTURECHANGED)) {
         if (m == WM_MOUSELEAVE) d->pMouseDentro = false;
@@ -2647,11 +2473,6 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
         if (input) return SendMessageW(input,m,w,l);
     }
     const float x = (float)GET_X_LPARAM(l), y = (float)GET_Y_LPARAM(l);
-    // carta dietro: un clic la riporta davanti (rimescolando), il resto del mouse non le arriva
-    if (!d->davanti && d->pannelloTipo != P_NESSUNO && !d->pChiusura && m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) {
-        if (m == WM_LBUTTONUP) d->mescola(d->slotCorrente);
-        return 0;
-    }
     switch (m) {
         case WM_MOUSEMOVE:
             if (!d->pMouseDentro) { TRACKMOUSEEVENT tm{sizeof(tm), TME_LEAVE, h, 0}; TrackMouseEvent(&tm); d->pMouseDentro = true; }
@@ -2750,8 +2571,12 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
 // tasti del volume (intercettati da FluidWin): +1 alza, -1 abbassa (passi del 2%, come Windows), 0 muto
 inline auto Motore::volumeTasto(int verso, float& livello, bool& silenzio) -> void {
     if (verso) cambiaVolume(verso * 0.02f);
-    else { IAudioEndpointVolume* v = volumeDispositivo(); if (v) { BOOL m = FALSE; v->GetMute(&m); v->SetMute(!m, nullptr); v->Release(); } leggiVolume(); dirty = true; }
-    usa(0); if (pannelloTipo == P_CONTROLLO) pDirty = true;
+    else {
+        if (!volumeAttivo) agganciaVolumeAudio();
+        if (volumeAttivo) { BOOL m = FALSE; volumeAttivo->GetMute(&m); volumeAttivo->SetMute(!m, nullptr); }
+        leggiVolume();
+    }
+    if (pannelloTipo == P_CONTROLLO) pDirty = true;
     livello = volume; silenzio = muto;
 }
 
@@ -2791,7 +2616,6 @@ inline auto Motore::apriCentro(int tipo) -> void {
     if (registro) { char b[120]; snprintf(b, 120, "centro di controllo: chiesta vista %d (attivo %d, schermo intero %d, launcher %d, vista ora %d%s)", tipo, (int)attivo, (int)nascostoSchermoIntero, (int)lAperto, pannelloTipo, pChiusura ? ", si chiude" : ""); scrivi(b); }
     if (!attivo || nascostoSchermoIntero) return;
     if (lAperto) { if (!lChiusura) chiudiLauncher(); if (dopo != 2) apriDopo(2, tipo); return; }
-    usa(0);
     if (pannelloTipo != P_NESSUNO && !pChiusura) {
         if (pannelloTipo == tipo || tipo == P_CONTROLLO) { chiudiPannello(); return; }
         cambiaVista(tipo, {PW / 2, PH / 2});   // (da fuori: la vista nuova si apre dal centro)
