@@ -76,6 +76,7 @@ private:
     struct AscoltoUscite final : IMMNotificationClient {
         std::atomic<ULONG> ref{1};
         std::atomic<bool> cambiate{true};
+        std::atomic<bool> micCambiati{true};   // per microfono(): microfoni aggiunti, tolti o predefinito cambiato
         virtual ~AscoltoUscite() = default;
         HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
             if (!ppv) return E_POINTER;
@@ -90,10 +91,11 @@ private:
             if (r == 0) delete this;
             return r;
         }
-        HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { cambiate.store(true, std::memory_order_relaxed); return S_OK; }
-        HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { cambiate.store(true, std::memory_order_relaxed); return S_OK; }
-        HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { cambiate.store(true, std::memory_order_relaxed); return S_OK; }
-        HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow, ERole, LPCWSTR) override { return S_OK; }
+        void segna() { cambiate.store(true, std::memory_order_relaxed); micCambiati.store(true, std::memory_order_relaxed); }
+        HRESULT STDMETHODCALLTYPE OnDeviceStateChanged(LPCWSTR, DWORD) override { segna(); return S_OK; }
+        HRESULT STDMETHODCALLTYPE OnDeviceAdded(LPCWSTR) override { segna(); return S_OK; }
+        HRESULT STDMETHODCALLTYPE OnDeviceRemoved(LPCWSTR) override { segna(); return S_OK; }
+        HRESULT STDMETHODCALLTYPE OnDefaultDeviceChanged(EDataFlow f, ERole, LPCWSTR) override { if (f == eCapture) micCambiati.store(true, std::memory_order_relaxed); return S_OK; }
         HRESULT STDMETHODCALLTYPE OnPropertyValueChanged(LPCWSTR, const PROPERTYKEY) override { return S_OK; }
     };
 
@@ -179,47 +181,71 @@ private:
         return s;
     }
 
-    void microfono() {
-        std::vector<std::wstring> app;
-        bool c = false;
-        IMMDeviceEnumerator* e = enumeratore();
+    // Gestori delle sessioni dei microfoni e volume di quello predefinito: si rifanno solo quando Windows avvisa che i
+    // dispositivi sono cambiati (o a ogni giro, se l'avviso non si e' potuto registrare). Rifatti ogni secondo costavano
+    // ~5 ms nel thread principale (misura del 29/11: un elenco dei dispositivi e un Activate per microfono a ogni giro)
+    std::vector<IAudioSessionManager2*> gestoriMic;
+    IAudioEndpointVolume* volMic = nullptr;
+    void liberaMic() {
+        for (auto* m : gestoriMic) m->Release();
+        gestoriMic.clear();
+        if (volMic) { volMic->Release(); volMic = nullptr; }
+    }
+    // false: qualcosa non si e' potuto preparare (elenco, un gestore, il volume): si rifa' al giro dopo, come prima della
+    // copia, invece di restare ciechi fino al prossimo cambio di dispositivi (R20261129-175809-S2)
+    bool rifaiMic(IMMDeviceEnumerator* e) {
+        liberaMic();
+        bool tutto = true;
+        UINT n = 0;
         IMMDeviceCollection* col = nullptr;
         if (e && SUCCEEDED(e->EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE, &col)) && col) {
-            UINT n = 0; col->GetCount(&n);
-            c = n > 0;
+            if (FAILED(col->GetCount(&n))) { n = 0; tutto = false; }
             for (UINT i = 0; i < n; i++) {
-                IMMDevice* d = nullptr; if (FAILED(col->Item(i, &d)) || !d) continue;
+                IMMDevice* d = nullptr; if (FAILED(col->Item(i, &d)) || !d) { tutto = false; continue; }
                 IAudioSessionManager2* m = nullptr;
-                if (SUCCEEDED(d->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr, (void**)&m)) && m) {
-                    IAudioSessionEnumerator* se = nullptr;
-                    if (SUCCEEDED(m->GetSessionEnumerator(&se)) && se) {
-                        int k = 0; se->GetCount(&k);
-                        for (int j = 0; j < k; j++) {
-                            IAudioSessionControl* sc = nullptr; if (FAILED(se->GetSession(j, &sc)) || !sc) continue;
-                            AudioSessionState st = AudioSessionStateInactive; sc->GetState(&st);
-                            IAudioSessionControl2* s2 = nullptr;
-                            if (st == AudioSessionStateActive && SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&s2))) && s2) {
-                                DWORD pid = 0; s2->GetProcessId(&pid);
-                                if (pid && pid != GetCurrentProcessId() && s2->IsSystemSoundsSession() != S_OK) {
-                                    std::wstring nome = nomeProcesso(pid);
-                                    if (nome.empty()) nome = testi::t(L"Un'app", L"An app");
-                                    if (std::find(app.begin(), app.end(), nome) == app.end()) app.push_back(nome);
-                                }
-                                s2->Release();
-                            }
-                            sc->Release();
-                        }
-                        se->Release();
-                    }
-                    m->Release();
-                }
+                if (SUCCEEDED(d->Activate(__uuidof(IAudioSessionManager2), CLSCTX_INPROC_SERVER, nullptr, (void**)&m)) && m) gestoriMic.push_back(m);
+                else tutto = false;
                 d->Release();
             }
             col->Release();
+        } else tutto = false;
+        micC = n > 0;   // (un microfono senza gestore conta comunque: c'e')
+        volMic = volumeMic();
+        if (n > 0 && !volMic) tutto = false;   // (nessun microfono: nessun predefinito, ed e' giusto)
+        return tutto;
+    }
+
+    void microfono() {
+        std::vector<std::wstring> app;
+        const bool cPrima = micC;
+        IMMDeviceEnumerator* e = enumeratore();
+        bool rotto = false;   // un gestore non risponde (dispositivo invalidato) o non si e' preparato: si rifanno al giro dopo
+        if (!ascolto || ascolto->micCambiati.exchange(false, std::memory_order_relaxed)) rotto = !rifaiMic(e);
+        for (IAudioSessionManager2* m : gestoriMic) {
+            IAudioSessionEnumerator* se = nullptr;
+            if (FAILED(m->GetSessionEnumerator(&se)) || !se) { rotto = true; continue; }
+            int k = 0; se->GetCount(&k);
+            for (int j = 0; j < k; j++) {
+                IAudioSessionControl* sc = nullptr; if (FAILED(se->GetSession(j, &sc)) || !sc) continue;
+                AudioSessionState st = AudioSessionStateInactive; sc->GetState(&st);
+                IAudioSessionControl2* s2 = nullptr;
+                if (st == AudioSessionStateActive && SUCCEEDED(sc->QueryInterface(IID_PPV_ARGS(&s2))) && s2) {
+                    DWORD pid = 0; s2->GetProcessId(&pid);
+                    if (pid && pid != GetCurrentProcessId() && s2->IsSystemSoundsSession() != S_OK) {
+                        std::wstring nome = nomeProcesso(pid);
+                        if (nome.empty()) nome = testi::t(L"Un'app", L"An app");
+                        if (std::find(app.begin(), app.end(), nome) == app.end()) app.push_back(nome);
+                    }
+                    s2->Release();
+                }
+                sc->Release();
+            }
+            se->Release();
         }
         bool muto = false;
-        if (IAudioEndpointVolume* v = volumeMic()) { BOOL b = FALSE; v->GetMute(&b); muto = b != FALSE; v->Release(); }
-        if (app != micApp || c != micC || muto != micMuto) { micApp = std::move(app); micC = c; micMuto = muto; versione++; }
+        if (volMic) { BOOL b = FALSE; if (SUCCEEDED(volMic->GetMute(&b))) muto = b != FALSE; else rotto = true; }
+        if (rotto && ascolto) ascolto->micCambiati.store(true, std::memory_order_relaxed);
+        if (app != micApp || micC != cPrima || muto != micMuto) { micApp = std::move(app); micMuto = muto; versione++; }
     }
 
     // registro della privacy: un'app usa la webcam se l'ultimo inizio e' dopo l'ultima fine

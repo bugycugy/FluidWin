@@ -339,7 +339,20 @@ private:
                 ULONGLONG tScansione = 0;
                 std::unordered_set<std::wstring> appSpente;
                 std::vector<std::pair<UINT32, INT64>> ultimiId;
+                ULONGLONG tLetta = 0;
                 while (!basta) {
+                    // Ogni lettura costa a Windows ~15 ms di CPU (GetNotificationsAsync prepara tutto l'elenco: ~1% di un
+                    // core a 1,5 s, misura del 29/11) e alle app desktop non avvisa dei cambiamenti. Con l'utente al PC
+                    // si legge ogni 1,5 s; senza input da 2 minuti ogni 6 s (il banner di chi non guarda puo' aspettare),
+                    // controllando ogni 1,5 s, cosi' al ritorno dell'utente si torna subito al ritmo pieno
+                    LASTINPUTINFO li{sizeof li};
+                    const bool presente = !GetLastInputInfo(&li) || GetTickCount() - li.dwTime < 120000;
+                    if (!presente && tLetta && GetTickCount64() - tLetta < 6000) {
+                        if (eventoFerma) { if (WaitForSingleObject(eventoFerma, 1500) == WAIT_OBJECT_0) break; }
+                        else for (int i = 0; i < 15 && !basta; i++) Sleep(100);
+                        continue;
+                    }
+                    tLetta = GetTickCount64();
                     std::vector<notifiche::Notifica> lista;
                     bool tutte = false;
                     if (l.leggi(lista, &tutte)) {
