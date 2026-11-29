@@ -153,7 +153,15 @@ public:
 
     bool inizializza(HINSTANCE inst) {
         WNDCLASSW wc{}; wc.hInstance = inst; wc.lpszClassName = L"FluidWin.Genio";
-        wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT { return m == WM_CLOSE ? 0 : DefWindowProcW(h, m, w, l); };   // mai distrutta da WM_CLOSE
+        wc.lpfnWndProc = [](HWND h, UINT m, WPARAM w, LPARAM l) -> LRESULT {
+            if (m == WM_CLOSE) return 0;   // mai distrutta da WM_CLOSE
+            if (m == WM_TIMER && w == 1) {
+                KillTimer(h, 1);
+                if (auto* g = reinterpret_cast<Motore*>(GetWindowLongPtrW(h, GWLP_USERDATA))) g->riduciSuperficieRiposo();
+                return 0;
+            }
+            return DefWindowProcW(h, m, w, l);
+        };
         RegisterClassW(&wc);
         origine = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
         W = GetSystemMetrics(SM_CXVIRTUALSCREEN); H = GetSystemMetrics(SM_CYVIRTUALSCREEN);
@@ -161,6 +169,7 @@ public:
                                    WS_EX_TRANSPARENT | WS_EX_LAYERED,
                                    wc.lpszClassName, L"", WS_POPUP, -32000, -32000, 1, 1, nullptr, nullptr, inst, nullptr);
         if (!finestra) return false;
+        SetWindowLongPtrW(finestra, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
         SetLayeredWindowAttributes(finestra, 0, 255, LWA_ALPHA);
         BOOL niente = TRUE;   // nessuna animazione nativa di comparsa per l'overlay
         DwmSetWindowAttribute(finestra, DWMWA_TRANSITIONS_FORCEDISABLED, &niente, sizeof(niente));
@@ -198,6 +207,7 @@ public:
         if (FAILED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) || !bb) return false;
         const HRESULT hrt = dev->CreateRenderTargetView(bb, nullptr, &rtv); bb->Release();
         if (FAILED(hrt)) return false;
+        SetTimer(finestra, 1, 15000, nullptr);   // se resta inattivo per 15 s riduce i buffer a 64x64
 
         ID3DBlob *bvs = nullptr, *bps = nullptr, *err = nullptr;
         if (FAILED(D3DCompile(SHADER, strlen(SHADER), nullptr, nullptr, nullptr, "vs", "vs_4_0", 0, 0, &bvs, &err))) { if (err) err->Release(); return false; }
@@ -351,12 +361,19 @@ public:
     // Fuori dalle animazioni la finestra e' 1x1 e fuori schermo: una finestra in primo piano grande quanto lo schermo
     // farebbe credere a Windows che sia aperta un'app a schermo intero (e per esempio silenzierebbe le notifiche).
     // Resta pero' sempre "mostrata": cosi' per attivarla basta allargarla, senza il ritardo di una nuova comparsa.
+    // Dopo 15 s di inattivita' anche la swap chain scende a 64x64 (un colpo solo, 0 Hz dopo), liberando la VRAM.
     void mostra(bool si) {
         if (si == visibile) return;
         visibile = si;
-        // sotto al dock (se c'e'): la finestra che si riduce gli passa dietro e sparisce sotto il suo vetro
-        if (si) SetWindowPos(finestra, sotto ? sotto : HWND_TOPMOST, origine.x, origine.y, W, H, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        else SetWindowPos(finestra, nullptr, -32000, -32000, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER);
+        if (si) {
+            KillTimer(finestra, 1);
+            ripristinaSuperficie();
+            // sotto al dock (se la finestra e' ancora valida; altrimenti ripiega su HWND_TOPMOST)
+            posizionaSopra(SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            SetWindowPos(finestra, nullptr, -32000, -32000, 1, 1, SWP_NOACTIVATE | SWP_NOZORDER);
+            SetTimer(finestra, 1, 15000, nullptr);
+        }
     }
 
     // Schermi cambiati (risoluzione, monitor collegato o tolto, rotazione): l'overlay torna a coprire tutto lo schermo
@@ -364,11 +381,15 @@ public:
     void aggiornaSchermo() {
         origine = {GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN)};
         const int w = GetSystemMetrics(SM_CXVIRTUALSCREEN), hh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if (ridotta && !visibile) {
+            if (w > 0 && hh > 0) { W = w; H = hh; }
+            return;
+        }
         if ((w != W || hh != H) && sc && w > 0 && hh > 0) {
             ctx->OMSetRenderTargets(0, nullptr, nullptr);
             if (rtv) { rtv->Release(); rtv = nullptr; }
             ctx->Flush();
-            if (SUCCEEDED(sc->ResizeBuffers(0, (UINT)w, (UINT)hh, DXGI_FORMAT_UNKNOWN, 0))) { W = w; H = hh; }
+            if (SUCCEEDED(sc->ResizeBuffers(0, (UINT)w, (UINT)hh, DXGI_FORMAT_UNKNOWN, 0))) { W = w; H = hh; ridotta = false; }
         }
         // la vista si rifa' anche a misura invariata se manca (prima, fallita una volta, il genio restava senza
         // superficie per sempre a quella risoluzione, R20261121-003154-S6)
@@ -376,7 +397,7 @@ public:
             ID3D11Texture2D* bb = nullptr;
             if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb) { if (FAILED(dev->CreateRenderTargetView(bb, nullptr, &rtv))) rtv = nullptr; bb->Release(); }
         }
-        if (visibile) SetWindowPos(finestra, sotto ? sotto : HWND_TOPMOST, origine.x, origine.y, W, H, SWP_NOACTIVATE);
+        if (visibile) posizionaSopra(SWP_NOACTIVATE);
     }
 
     // la GPU e' stata persa (driver aggiornato o riavviato, errore della scheda video): niente si disegna piu' finche'
@@ -387,7 +408,7 @@ public:
 
     // Disegna un fotogramma con tutti gli elementi e lo presenta (attende il vblank)
     void disegna(const std::vector<Elemento>& el) {
-        if (!rtv || perso) return;
+        if (perso || (!rtv && !ripristinaSuperficie())) return;
         const float zero[4] = {0, 0, 0, 0};
         ctx->OMSetRenderTargets(1, &rtv, nullptr);
         ctx->ClearRenderTargetView(rtv, zero);
@@ -463,7 +484,7 @@ public:
 
     // Pulisce l'overlay (nessun contenuto) senza nasconderlo
     void svuota() {
-        if (!rtv || perso) return;
+        if (perso || (!visibile && ridotta) || (!rtv && !ripristinaSuperficie())) return;
         const float zero[4] = {0, 0, 0, 0};
         ctx->OMSetRenderTargets(1, &rtv, nullptr);
         ctx->ClearRenderTargetView(rtv, zero);
@@ -471,6 +492,43 @@ public:
     }
 
 private:
+    bool ridotta = false;
+
+    void posizionaSopra(UINT bandiere) {
+        if (sotto && !IsWindow(sotto)) sotto = nullptr;
+        if (!SetWindowPos(finestra, sotto ? sotto : HWND_TOPMOST, origine.x, origine.y, W, H, bandiere) && sotto) {
+            sotto = nullptr;
+            SetWindowPos(finestra, HWND_TOPMOST, origine.x, origine.y, W, H, bandiere);
+        }
+    }
+
+    void riduciSuperficieRiposo() {
+        if (visibile || ridotta || !sc || !ctx || perso) return;
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        if (rtv) { rtv->Release(); rtv = nullptr; }
+        ctx->Flush();
+        if (SUCCEEDED(sc->ResizeBuffers(0, 64, 64, DXGI_FORMAT_UNKNOWN, 0))) ridotta = true;
+        else ripristinaSuperficie();
+    }
+
+    bool ripristinaSuperficie() {
+        if (!sc || !dev || !ctx || perso || W <= 0 || H <= 0) return false;
+        if (!ridotta && rtv) return true;
+        ctx->OMSetRenderTargets(0, nullptr, nullptr);
+        if (rtv) { rtv->Release(); rtv = nullptr; }
+        ctx->Flush();
+        const HRESULT hr = sc->ResizeBuffers(0, (UINT)W, (UINT)H, DXGI_FORMAT_UNKNOWN, 0);
+        controllaPresent(hr);
+        if (FAILED(hr)) return false;
+        ridotta = false;
+        ID3D11Texture2D* bb = nullptr;
+        if (SUCCEEDED(sc->GetBuffer(0, __uuidof(ID3D11Texture2D), (void**)&bb)) && bb) {
+            if (FAILED(dev->CreateRenderTargetView(bb, nullptr, &rtv))) rtv = nullptr;
+            bb->Release();
+        }
+        return rtv != nullptr;
+    }
+
     static double morbido(double x) { x = std::clamp(x, 0.0, 1.0); return x * x * (3.0 - 2.0 * x); }
 
     // La curva del genio. Due movimenti che si sovrappongono:
