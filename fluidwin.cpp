@@ -938,16 +938,18 @@ static const std::unordered_set<std::wstring>& giochiNoti() {
     return el;
 }
 
+// nome dell'eseguibile del processo, in minuscolo (solo il file, come szExeFile). Si chiede al processo stesso: prima
+// si fotografavano tutti i processi del sistema (CreateToolhelp32Snapshot) per trovarne uno, 5-9 ms a ogni finestra
+// nata (misurato, audit 1.5.0 P-01). PROCESS_QUERY_LIMITED_INFORMATION basta anche per i processi elevati
 static std::wstring nomeProcesso(DWORD pid) {
     static DWORD ultimo = 0; static std::wstring nome;
     if (pid == ultimo) return nome;
     ultimo = pid; nome.clear();
-    HANDLE s = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    if (s == INVALID_HANDLE_VALUE) return nome;
-    PROCESSENTRY32W pe{}; pe.dwSize = sizeof(pe);
-    for (BOOL ok = Process32FirstW(s, &pe); ok; ok = Process32NextW(s, &pe))
-        if (pe.th32ProcessID == pid) { nome = minuscolo(pe.szExeFile); break; }
-    CloseHandle(s);
+    if (HANDLE p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid)) {
+        wchar_t b[MAX_PATH]; DWORD n = MAX_PATH;
+        if (QueryFullProcessImageNameW(p, 0, b, &n)) { const wchar_t* f = wcsrchr(b, L'\\'); nome = minuscolo(f ? f + 1 : b); }
+        CloseHandle(p);
+    }
     return nome;
 }
 
@@ -3711,7 +3713,8 @@ static void impostaPausa(bool p) {
         gFoto.clear();
     }
     aggiornaTransizioni();
-    wcscpy(gIcona.szTip, p ? testi::t(L"FluidWin (in pausa)", L"FluidWin (paused)") : L"FluidWin");
+    // (lstrcpynW tronca e chiude sempre: szTip e' di 128 caratteri, e una traduzione futura piu' lunga lo sforava)
+    lstrcpynW(gIcona.szTip, p ? testi::t(L"FluidWin (in pausa)", L"FluidWin (paused)") : L"FluidWin", ARRAYSIZE(gIcona.szTip));
     Shell_NotifyIconW(NIM_MODIFY, &gIcona);
 }
 
@@ -4073,7 +4076,9 @@ static DWORD WINAPI threadTasti(LPVOID) {
     SetTimer(nullptr, 0, 15000, nullptr);
     MSG m;
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
-        if (m.message == WM_TIMER && !gWinGiu && !gAltMaschera && !gF4Preso && !gWinMaschera) {
+        // (anche Win+freccia trattenuto: rimettendo l'hook in mezzo, il rilascio della freccia andava a Windows,
+        // gFrecciaPresa restava e la prossima pressione di quella freccia veniva inghiottita. Audit 1.5.0 B-11)
+        if (m.message == WM_TIMER && !gWinGiu && !gAltMaschera && !gF4Preso && !gWinMaschera && !gFrecciaPresa) {
             if (gHookTasti) UnhookWindowsHookEx(gHookTasti);
             gHookTasti = SetWindowsHookExW(WH_KEYBOARD_LL, suTasto, GetModuleHandleW(nullptr), 0);
         }
@@ -4242,7 +4247,7 @@ static void applicaImpostazioni() {
     if (v.lingua != linguaPrima) {
         if (linguaPrima >= 0 && gDockOk) gDock.linguaCambiata();
         linguaPrima = v.lingua;
-        wcscpy(gIcona.szTip, gPausa ? testi::t(L"FluidWin (in pausa)", L"FluidWin (paused)") : L"FluidWin");
+        lstrcpynW(gIcona.szTip, gPausa ? testi::t(L"FluidWin (in pausa)", L"FluidWin (paused)") : L"FluidWin", ARRAYSIZE(gIcona.szTip));
         if (gIcona.hWnd) Shell_NotifyIconW(NIM_MODIFY, &gIcona);
     }
     logf("impostazioni: gelatina=%d genio=%d volume=%d angolo=%d wintab=%d wins=%d banner=%d lingua=%d",
