@@ -492,6 +492,17 @@ public:
     // dopo aver cambiato il livello principale di un'immagine: si rifanno quelli piu' piccoli (rimpicciolita resta morbida)
     void rifaiMips(Immagine& i) { if (i.srv) ctx->GenerateMips(i.srv); }
 
+    // Copia del solo livello principale in un'immagine nuova, con o senza mipmap (vedi creaImmagine). Per il contenuto
+    // vivo della gelatina: senza mipmap durante il trascinamento (si disegna a grandezza naturale: rifarle a ogni
+    // immagine era lavoro della GPU sprecato), con le mipmap una volta sola se poi la rimpicciolisce il genio
+    bool copiaLivello0(const Immagine& src, Immagine& dst, bool conMip) {
+        dst.libera();
+        if (!src.tex || !creaImmagine(src.w, src.h, dst, conMip)) return false;
+        ctx->CopySubresourceRegion(dst.tex, 0, 0, 0, 0, src.tex, 0, nullptr);
+        if (conMip) ctx->GenerateMips(dst.srv);
+        return true;
+    }
+
     // Pulisce l'overlay (nessun contenuto) senza nasconderlo
     void svuota() {
         if (perso || (!visibile && ridotta) || (!rtv && !ripristinaSuperficie())) return;

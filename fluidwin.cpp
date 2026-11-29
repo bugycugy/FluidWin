@@ -1228,7 +1228,8 @@ static void avviaViva(Gelatina& g) {
     // combaciano con la finestra (piu' piccole di qualche pixel, o spostate: restava una fascia di sfondo attaccata
     // alla gelatina). Il loro contenuto e' fermo: basta la foto, che e' giusta
     if (!(GetWindowLongPtrW(g.hwnd, GWL_STYLE) & WS_THICKFRAME)) { logf("gelatina %p: finestra a misura fissa, niente contenuto vivo", g.hwnd); return; }
-    if (!g.viva.tex && !gGenio.copia(g.foto, g.viva)) return;
+    // (senza mipmap: si disegna a grandezza naturale e ogni immagine nuova le avrebbe da rifare; vedi aggiornaViva)
+    if (!g.viva.tex && !gGenio.copiaLivello0(g.foto, g.viva, false)) return;
     g.cattura = std::make_shared<viva::Cattura>();
     g.vivaControllata = false; g.tViva = ora();
     viva::avviaInSottofondo(g.cattura, gGenio.dispositivo(), g.hwnd);
@@ -1259,8 +1260,11 @@ static bool controllaViva(Gelatina& g) {
 static void aggiornaViva(Gelatina& g) {
     if (!g.cattura || !g.viva.tex || !controllaViva(g)) return;
     ID3D11DeviceContext* ctx = gGenio.contesto();
+    // Niente mipmap qui: prima si rifacevano a ogni immagine (una finestra di 1920x1011 a ogni fotogramma), e su un PC
+    // poco potente i fotogrammi della gelatina duravano 30-50 ms invece di 16,7 (registro di un PC di prova, 1920x1080
+    // al 150%: 266 "disegni lenti", quasi tutti durante la gelatina col contenuto vivo). Le fa preparaCopia, una
+    // volta, se l'immagine passa al genio
     if (!g.cattura->copia(ctx, g.viva.tex, 0, 0, RECT{0, 0, g.viva.w, g.viva.h})) return;
-    gGenio.rifaiMips(g.viva);
     g.vivaPronta = true; g.immaginiVive++;
 }
 
@@ -2942,7 +2946,14 @@ static bool preparaCopia(HWND h, InfoFinestra& i) {
         genio::Immagine& usata = it->vivaPronta ? it->viva : it->foto;
         genio::Immagine& altra = it->vivaPronta ? it->foto : it->viva;
         altra.libera();
-        if (it->nascosta) { gFoto[h] = usata; alfaFinestra(h, 255); daGelatina = true; }
+        if (it->nascosta) {
+            // il contenuto vivo non ha mipmap (vedi aggiornaViva): il genio lo rimpicciolisce, se ne fa una copia con le
+            // mipmap, una volta sola. Non riuscita: va lo stesso, solo meno morbida mentre rimpicciolisce
+            genio::Immagine m;
+            if (it->vivaPronta && gGenio.copiaLivello0(usata, m, true)) { usata.libera(); gFoto[h] = m; }
+            else gFoto[h] = usata;
+            alfaFinestra(h, 255); daGelatina = true;
+        }
         else usata.libera();
         gGelatine.erase(it);
         logf("genio: foto presa dalla gelatina %p", h);
