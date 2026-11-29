@@ -5097,6 +5097,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         if (gRiavvio && gFermaGuardiano) SetEvent(gFermaGuardiano);   // (Windows gia' rimesso a posto)
         TerminateProcess(GetCurrentProcess(), 0);
     }
+    // Wi-Fi, Bluetooth e luminosita': non tocca lo stato di Windows ne' i dati di gDock dopo ExitProcess, quindi se non
+    // finisce in tempo si esce lo stesso (B-06)
+    if (!gDock.fermaSistema(2000)) logf("sistema: il thread di Wi-Fi/Bluetooth/luminosita' non finisce, chiusura senza aspettarlo");
     if (gAggThread && WaitForSingleObject(gAggThread, 5000) != WAIT_OBJECT_0) {
         logf("aggiornamenti: il thread non finisce, chiusura senza aspettarlo");
         ReleaseMutex(mutex);

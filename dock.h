@@ -563,11 +563,15 @@ public:
         const bool c = wlan.ferma(ms);   // (anche le reti Wi-Fi: una scansione o un collegamento in corso)
         return a && b && c;
     }
+    // all'uscita: il thread di Wi-Fi, Bluetooth e luminosita' finisce la richiesta in corso invece di essere troncato
+    // da ExitProcess a meta' (audit 1.5.0, B-06). False: non e' finito in tempo (gli handle restano validi)
+    bool fermaSistema(DWORD ms) { return sis.ferma(ms); }
 
     void chiudi() {
         if (avvisiRisparmio) { UnregisterPowerSettingNotification(avvisiRisparmio); avvisiRisparmio = nullptr; }
         if (avvisiRete) { CancelMibChangeNotify2(avvisiRete); avvisiRete = nullptr; }
         chiudiAudio();
+        mix.chiudi();   // sessioni e enumeratore del mixer (B-06; li rifa' leggi() se il dock riparte)
         fermaIcone();
         fermaNotifiche();
         logoControllo.Reset();
