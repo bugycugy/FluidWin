@@ -1496,23 +1496,24 @@ inline auto Motore::disegnaControllo(bool scuro, D2D1_COLOR_F ink) -> void {
 
     // uscita audio
     y += sh + 6 * dpi + ex * 0.22f;
-    const D2D1_RECT_F ru = {8 * dpi, y, PW * .52f, y + 32 * dpi};
+    // (il tasto del risparmio energia e' un quadrato con la foglia, a destra: il resto della riga va all'uscita audio,
+    // il cui nome prima si tagliava presto; la scritta "Risparmio energia" occupava meta' riga, richiesta dell'utente)
+    const float latoEnergia = 32 * dpi;
+    const D2D1_RECT_F ru = {8 * dpi, y, PW - 16 * dpi - 6 * dpi - latoEnergia, y + 32 * dpi};
     evidenzia(aggiungi(ru, A_AUDIO, 0), ru, scuro, 6 * dpi);
     pennello->SetColor({ink.r, ink.g, ink.b, ink.a * 0.62f});
     scrivi(testi::t(L"Uscita", L"Output"), fmtSotto, {16 * dpi, y, 76 * dpi, y + 32 * dpi});
     pennello->SetColor(ink);
     scrivi(nomeUscita.empty() ? std::wstring(testi::t(L"Nessun dispositivo", L"No device")) : nomeUscita, fmtVoce, {56 * dpi, y, ru.right - 24 * dpi, ru.bottom});
     chevronDestra(ru.right - 12 * dpi, y + 16 * dpi);
-    const D2D1_RECT_F re = {ru.right + 6*dpi, y, PW - 16*dpi, ru.bottom};
+    const D2D1_RECT_F re = {PW - 16*dpi - latoEnergia, y, PW - 16*dpi, ru.bottom};
     const bool risparmio = risparmioEnergiaAttivo();
     pennello->SetColor(risparmio ? D2D1::ColorF(.1f,.65f,.32f,.30f) :
                       D2D1::ColorF(ink.r,ink.g,ink.b,.08f));
     dc->FillRoundedRectangle({re,8*dpi,8*dpi},pennello);
     evidenzia(aggiungi(re, A_RISPARMIO, 0),re,scuro,8*dpi);
-    const auto testoEnergia = risparmio ? L"Risparmio energia ✓" : L"Risparmio energia";
-    const auto testoEnergy = risparmio ? L"Energy saver ✓" : L"Energy saver";
     pennello->SetColor(ink);
-    scrivi(testi::t(testoEnergia,testoEnergy),fmtNome,re);
+    simboloFoglia((re.left + re.right) / 2, (re.top + re.bottom) / 2, risparmio);
 
     // scorciatoie tonde
     y += 32 * dpi + 10 * dpi + ex * 0.22f;
@@ -1960,6 +1961,18 @@ inline auto Motore::simboloSole(float cx, float cy) -> void {
 inline auto Motore::simboloEnergia(float cx, float cy) -> void {
     disegnaGeo(geoArcoEnergia.Get(), cx, cy, 1.9f * dpi);
     linea(0, -9, 0, -2, cx, cy, 1.9f);
+}
+
+// foglia del risparmio energia: contorno e nervatura che continua nel gambo; acceso, anche piena (leggera)
+inline auto Motore::simboloFoglia(float cx, float cy, bool acceso) -> void {
+    if (acceso && geoFoglia) {
+        const D2D1_COLOR_F c = pennello->GetColor();
+        pennello->SetColor({c.r, c.g, c.b, c.a * 0.35f});
+        disegnaGeo(geoFoglia.Get(), cx, cy);
+        pennello->SetColor(c);
+    }
+    disegnaGeo(geoFoglia.Get(), cx, cy, 1.6f * dpi);
+    linea(-8.5f, 8.5f, 3, -3, cx, cy, 1.6f);
 }
 
 inline auto Motore::simboloIngranaggio(float cx, float cy) -> void {

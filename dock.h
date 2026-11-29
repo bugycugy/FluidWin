@@ -3926,6 +3926,7 @@ private:
     void simboloSole(float cx, float cy);
 
     void simboloEnergia(float cx, float cy);
+    void simboloFoglia(float cx, float cy, bool acceso);
 
     void simboloIngranaggio(float cx, float cy);
 
@@ -4326,7 +4327,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> logoControllo;
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> geoConoVolume, geoOndaVolume[3], geoSecchioCestino;
     Microsoft::WRL::ComPtr<ID2D1PathGeometry> geoLunaTesta, geoTriangoloTesta;
-    Microsoft::WRL::ComPtr<ID2D1PathGeometry> geoFulmine, geoArcoMic, geoLuna, geoGoccia, geoArcoEnergia, geoCampana;
+    Microsoft::WRL::ComPtr<ID2D1PathGeometry> geoFulmine, geoArcoMic, geoLuna, geoGoccia, geoArcoEnergia, geoCampana, geoFoglia;
 
     void disegnaGeo(ID2D1Geometry* g, float px, float py, float spessore = 0) {
         if (!g) return;
@@ -4349,6 +4350,7 @@ private:
         geoGoccia.Reset();
         geoArcoEnergia.Reset();
         geoCampana.Reset();
+        geoFoglia.Reset();
     }
 
     void creaGeometrieSimboli() {
@@ -4459,6 +4461,16 @@ private:
                 s->AddLine({-7.5f * d, 4.5f * d});
                 s->EndFigure(D2D1_FIGURE_END_CLOSED);
                 if (SUCCEEDED(s->Close())) geoCampana = std::move(g);
+            }
+        }
+        {   // foglia del risparmio energia (come quella di Windows 11): inclinata, punta in alto a destra
+            Microsoft::WRL::ComPtr<ID2D1PathGeometry> g; Microsoft::WRL::ComPtr<ID2D1GeometrySink> s;
+            if (apri(g, s)) {
+                s->BeginFigure({-5.5f * d, 5.5f * d}, D2D1_FIGURE_BEGIN_FILLED);
+                s->AddBezier(D2D1::BezierSegment({-7.5f * d, -2.5f * d}, {-0.5f * d, -7.5f * d}, {7 * d, -7 * d}));
+                s->AddBezier(D2D1::BezierSegment({7.5f * d, 0.5f * d}, {2.5f * d, 7.5f * d}, {-5.5f * d, 5.5f * d}));
+                s->EndFigure(D2D1_FIGURE_END_CLOSED);
+                if (SUCCEEDED(s->Close())) geoFoglia = std::move(g);
             }
         }
     }

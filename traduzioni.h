@@ -7,9 +7,6 @@
 namespace traduzioni {
 
 inline constexpr const wchar_t* RIGHE[][7] = {
-    // ---- centro di controllo: risparmio energia (1.4.0) ----
-    {L"Energy saver", L"Ahorro de energía", L"Économiseur d’énergie", L"Energiesparmodus", L"Economia de energia", L"موفر الطاقة", L"Enerji tasarrufu"},
-    {L"Energy saver ✓", L"Ahorro de energía ✓", L"Économiseur d’énergie ✓", L"Energiesparmodus ✓", L"Economia de energia ✓", L"موفر الطاقة ✓", L"Enerji tasarrufu ✓"},
     {L"Hold Alt and drag the dock to another edge of the screen", L"Mantén Alt y arrastra el dock a otro borde de la pantalla",
      L"Maintenez Alt et faites glisser le dock vers un autre bord de l’écran", L"Alt halten und das Dock an einen anderen Bildschirmrand ziehen",
      L"Segure Alt e arraste o dock para outra borda da tela", L"اضغط Alt مع الاستمرار واسحب الشريط إلى حافة أخرى من الشاشة", L"Alt tuşunu basılı tutup dock'u ekranın başka bir kenarına sürükleyin"},
