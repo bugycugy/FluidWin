@@ -3434,14 +3434,6 @@ static void elementiZoom(Anim& a, double pv, double pl, double alfa, std::vector
     // ombra: un anello attorno alla griglia, come per la gelatina
     const int OC = ZOOM_C + 2, OR = ZOOM_R + 2;
     const genio::Immagine& base = a.fotoZ.srv ? a.fotoZ : a.fotoPrima;   // la nuova puo' non esserci ancora
-    const double fw = std::max(1, base.w), fh = std::max(1, base.h), M = 80;
-    a.ombraZ.resize(OC * OR);
-    for (int r = 0; r < OR; r++) for (int c = 0; c < OC; c++) {
-        const int ci = std::clamp(c - 1, 0, ZOOM_C - 1), ri = std::clamp(r - 1, 0, ZOOM_R - 1);
-        const genio::Vertice& b = a.magliaZ[ri * ZOOM_C + ci];
-        const double sx = c == 0 ? -1 : (c == OC - 1 ? 1 : 0), sy = r == 0 ? -1 : (r == OR - 1 ? 1 : 0);
-        a.ombraZ[r * OC + c] = {(float)(b.x + sx * M), (float)(b.y + sy * M), (float)(b.u + sx * M / fw), (float)(b.v + sy * M / fh)};
-    }
     // Le foto non si stirano: stirata sull'intera griglia, la foto di una finestra 800x500 che diventa 900x1440 si
     // allungava di quasi tre volte in verticale (testo e icone deformati per tutto il tragitto). Ogni foto si disegna
     // in scala uniforme, ancorata in alto a sinistra come fa una finestra vera quando cambia misura: quello che esce
@@ -3476,8 +3468,20 @@ static void elementiZoom(Anim& a, double pv, double pl, double alfa, std::vector
         e.raggio = R * std::max(1, img.w) / (nw * s); e.raggioY = R * std::max(1, img.h) / (nh * s);
         el.push_back(e);
     };
+    // ombra in pixel dello schermo (rettangolo larg x alt), non della foto che c'e' sotto: prima all'arrivo della foto
+    // nuova l'ombra si stringeva di colpo a un terzo (fattore 1,00 -> 0,35 misurato su 886x593 -> 2560x1440, G-01).
+    // Anello 80 px fuori, scalato come quello della gelatina
+    const double M = 80 * scalaFinestra(a.hwnd);
+    a.ombraZ.resize(OC * OR);
+    for (int r = 0; r < OR; r++) for (int c = 0; c < OC; c++) {
+        const int ci = std::clamp(c - 1, 0, ZOOM_C - 1), ri = std::clamp(r - 1, 0, ZOOM_R - 1);
+        const genio::Vertice& b = a.magliaZ[ri * ZOOM_C + ci];
+        const double sx = c == 0 ? -1 : (c == OC - 1 ? 1 : 0), sy = r == 0 ? -1 : (r == OR - 1 ? 1 : 0);
+        a.ombraZ[r * OC + c] = {(float)(b.x + sx * M), (float)(b.y + sy * M), (float)(b.u + sx * M / larg), (float)(b.v + sy * M / alt)};
+    }
     genio::Elemento o{&base, a.a, a.a, 0, alfa};
-    o.maglia = a.ombraZ.data(); o.colonne = OC; o.righe = OR; o.ombra = true; o.raggio = R * fw / larg;
+    o.maglia = a.ombraZ.data(); o.colonne = OC; o.righe = OR; o.ombra = true; o.raggio = R;
+    o.ombraW = larg; o.ombraH = alt;
     el.push_back(o);
     elementoFoto(a.fotoZ, aw, ah, alfa, true, a.magliaNuova);
     // la foto sostituita da una rilettura sfuma sopra la nuova (vedi rileggiFotoZoom)

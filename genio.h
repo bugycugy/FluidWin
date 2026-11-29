@@ -78,6 +78,10 @@ struct Elemento {
     int colonne = 0, righe = 0;
     bool ombra = false;   // disegna solo l'ombra morbida attorno al rettangolo della foto (uv fuori da 0..1)
     double alza = 0;      // ombra: 0 = finestra posata (come l'ombra di Windows), 1 = sollevata (piu' morbida e raccolta)
+    // ombra: misura a schermo del rettangolo, se la foto non e' alla sua misura (0: quella della foto). Lo shader misura
+    // l'ombra in pixel di questa misura; con la foto, nello zoom l'ombra seguiva quale foto c'era sotto e all'arrivo
+    // della nuova (la finestra ingrandita) si stringeva di colpo a un terzo (misurato, audit 1.5.0 G-01)
+    double ombraW = 0, ombraH = 0;
     double raggio = -1;   // angoli in pixel della foto (< 0: raggioAngoli)
     double raggioY = -1;  // ... in verticale, se la foto e' stirata diversamente nei due versi (< 0: come raggio)
     // parte della foto usata dalla griglia (uv da 0 a questi valori): la foto ritagliata invece che stirata. Gli angoli
@@ -110,8 +114,9 @@ float4 ps(VO i) : SV_TARGET {
         // lunga sotto); sollevata si fa piu' chiara, piu' sfumata e quasi uguale su tutti i lati
         float a0 = lerp(0.20, 0.13, alza), tau = lerp(10.0, 16.0, alza), giu = lerp(7.0, 3.0, alza);
         float2 c = texDim * 0.5;
-        float2 q = abs(px - float2(0, giu) - c) - (c - raggio);
-        float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - raggio;
+        float r = min(raggio, min(c.x, c.y));   // (un rettangolo piu' piccolo di due raggi: angoli non rovesciati)
+        float2 q = abs(px - float2(0, giu) - c) - (c - r);
+        float d = length(max(q, 0)) + min(max(q.x, q.y), 0) - r;
         float s = alfa * a0 * exp(-max(d, 0) / tau);
         return float4(0, 0, 0, s);
     }
@@ -438,7 +443,8 @@ public:
                 c->origine[0] = (float)origine.x; c->origine[1] = (float)origine.y;
                 c->dimensione[0] = (float)W; c->dimensione[1] = (float)H;
                 c->alfa = (float)e.alfa; c->raggio = e.raggio >= 0 ? (float)e.raggio : raggioAngoli;
-                c->texDim[0] = (float)e.img->w; c->texDim[1] = (float)e.img->h;
+                const bool misuraOmbra = e.ombra && e.ombraW > 0 && e.ombraH > 0;
+                c->texDim[0] = misuraOmbra ? (float)e.ombraW : (float)e.img->w; c->texDim[1] = misuraOmbra ? (float)e.ombraH : (float)e.img->h;
                 c->ombra = e.ombra ? 1.0f : 0.0f;
                 c->pad[0] = (float)e.alza;
                 c->pad[1] = (float)e.raggioY;
