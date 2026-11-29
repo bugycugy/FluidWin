@@ -1325,6 +1325,9 @@ private:
     int conteggioTimer = 0;
     IMMDeviceEnumerator* audio = nullptr;
     IAudioEndpointVolume* volumeAttivo = nullptr;
+    // gli avvisi del volume sono registrati davvero (RegisterControlChangeNotify puo' fallire anche se quelli dei
+    // dispositivi riescono): senza, il volume si rilegge come prima a ogni giro (R20261129-012511-S2)
+    bool volumeAscoltato = false;
     bool uscitaDaRileggere = true;
     HANDLE avvisiRete = nullptr;
     std::atomic<bool> reteCambiata{true};
@@ -1379,7 +1382,8 @@ private:
             volumeAttivo = nullptr;
         }
         volumeAttivo = volumeDispositivo();
-        if (volumeAttivo && ascoltoAudio) volumeAttivo->RegisterControlChangeNotify(ascoltoAudio);
+        volumeAscoltato = volumeAttivo && ascoltoAudio && SUCCEEDED(volumeAttivo->RegisterControlChangeNotify(ascoltoAudio));
+        if (volumeAttivo && ascoltoAudio && !volumeAscoltato && registro) scrivi("audio: avvisi del volume non registrati, il volume si rilegge a ogni giro");
     }
 
     void avviaAudio() {
@@ -3423,7 +3427,7 @@ private:
             uscitaDaRileggere = true;
         }
         if (uscitaDaRileggere || !ascoltoAudio) { uscitaDaRileggere = false; leggiUscita(); }
-        if (!ascoltoAudio || ascoltoAudio->volumeCambiato.exchange(false, std::memory_order_relaxed)) leggiVolume();
+        if (!ascoltoAudio || !volumeAscoltato || ascoltoAudio->volumeCambiato.exchange(false, std::memory_order_relaxed)) leggiVolume();
         aggiornaReteSeServe(!avvisiRete);
         sis.avvia(); sis.rileggi();
     }
@@ -3462,7 +3466,7 @@ private:
                 const std::wstring u0 = nomeUscita; leggiUscita();
                 if (u0 != nomeUscita) pDirty = true;
             }
-            if (!ascoltoAudio || ascoltoAudio->volumeCambiato.exchange(false, std::memory_order_relaxed)) {
+            if (!ascoltoAudio || !volumeAscoltato || ascoltoAudio->volumeCambiato.exchange(false, std::memory_order_relaxed)) {
                 const float v0 = volume; const bool m0 = muto, ok0 = audioOk;
                 leggiVolume();
                 if (std::abs(v0 - volume) > 0.004f || m0 != muto || ok0 != audioOk) pDirty = true;

@@ -248,8 +248,9 @@ private:
         if (!chiaveCam && (camPrimaVolta || giro % 20 == 2)) {
             if (RegOpenKeyExW(HKEY_CURRENT_USER, base, 0, KEY_NOTIFY | KEY_READ, &chiaveCam) == ERROR_SUCCESS) {
                 if (!eventoCam) eventoCam = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-                if (eventoCam) {
-                    RegNotifyChangeKeyValue(chiaveCam, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, eventoCam, TRUE);
+                // (registrazione controllata: senza, il sensore restava cieco fino al riavvio. Fallita: chiave chiusa e
+                // nuovo tentativo al giro di ripiego, R20261129-012511-S3)
+                if (eventoCam && RegNotifyChangeKeyValue(chiaveCam, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, eventoCam, TRUE) == ERROR_SUCCESS) {
                     camPrimaVolta = true;
                 } else {
                     RegCloseKey(chiaveCam); chiaveCam = nullptr;
@@ -260,10 +261,14 @@ private:
             if (!camPrimaVolta) return;
             camPrimaVolta = false;
         } else {
-            const bool cambiato = camPrimaVolta || WaitForSingleObject(eventoCam, 0) == WAIT_OBJECT_0;
-            if (!cambiato) return;
+            // si rinnova solo dopo un avviso consumato (prima anche alla prima lettura: due registrazioni insieme) e si
+            // controlla: un rinnovo fallito chiude la chiave e si riprova al giro di ripiego (R20261129-012511-S3)
+            const bool avviso = WaitForSingleObject(eventoCam, 0) == WAIT_OBJECT_0;
+            if (!camPrimaVolta && !avviso) return;
             camPrimaVolta = false;
-            RegNotifyChangeKeyValue(chiaveCam, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, eventoCam, TRUE);
+            if (avviso && RegNotifyChangeKeyValue(chiaveCam, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, eventoCam, TRUE) != ERROR_SUCCESS) {
+                RegCloseKey(chiaveCam); chiaveCam = nullptr;
+            }
         }
         std::vector<std::wstring> app;
         inUso(HKEY_CURRENT_USER, base, false, app);

@@ -250,7 +250,13 @@ public:
         switch (m) {
             case WM_TIMER:
                 if (w == 1) passo();
-                if (w == 2) { sblocca(); aggiornaTimerSblocco(); }
+                // (anche il silenzio, a banner visibile: senza il controllo periodico di prima, un banner gia' a
+                // schermo restava sopra un'app passata a tutto schermo, R20261129-012511-S1; ora sparisce entro 2 s)
+                if (w == 2) {
+                    if (silenzio && silenzio()) { coda.clear(); if (stato != 0 && stato != 4) nascondi(); }
+                    else sblocca();
+                    aggiornaTimerSblocco();
+                }
                 return true;
             case WM_APP + 2:
                 controlla();
