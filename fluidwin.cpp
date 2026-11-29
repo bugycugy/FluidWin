@@ -1877,10 +1877,12 @@ static bool fotoSchermo(const RECT& r, genio::Immagine& out) {
     bool ok = false;
     if (dib && bits && mem) {
         HGDIOBJ vecchio = SelectObject(mem, dib);
+        // (il grosso del tempo e' qui: BitBlt aspetta che DWM restituisca lo schermo, 3,5-15 ms anche per una finestra
+        // piccola, misura del 29/11; caricare la foto ne costa 0,2-1,7)
         if (BitBlt(mem, 0, 0, w, hh, scr, r.left, r.top, SRCCOPY)) {
             GdiFlush();
             auto rit = gGenio.ritocco; gGenio.ritocco = nullptr;   // (niente capsula: e' lo sfondo)
-            ok = gGenio.carica(nullptr, r, r, (const UINT*)bits, out);
+            ok = gGenio.carica(nullptr, r, r, (const UINT*)bits, out, false);   // (si disegna a misura piena: niente mipmap)
             gGenio.ritocco = rit;
         }
         SelectObject(mem, vecchio);
