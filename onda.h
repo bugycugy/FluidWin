@@ -13,6 +13,7 @@
 #include <dwmapi.h>
 #include <d3d11.h>
 #include <dxgi1_2.h>
+#include <dxgi1_3.h>   // IDXGIDevice3::Trim (vedi alleggerisci)
 #include <dcomp.h>
 #include <d3dcompiler.h>
 #include <algorithm>
@@ -237,6 +238,10 @@ private:
             if (tex) { tex->Release(); tex = nullptr; }
             texW = texH = 0; conFoto = false;
             if (sc && ctx && (W > 1 || H > 1 || rtv)) {
+                // la superficie si stacca dalla composizione prima di ridurla: DWM teneva vivo l'ultimo fotogramma
+                // presentato (grande quanto lo schermo), e a ricerca chiusa da 20 s FluidWin occupava ancora ~60 MB di
+                // memoria video in piu' (misurato con i contatori della memoria GPU per processo). Si riattacca in prepara
+                if (vis && dc) { vis->SetContent(nullptr); dc->Commit(); }
                 if (rtv) { rtv->Release(); rtv = nullptr; }
                 ctx->OMSetRenderTargets(0, nullptr, nullptr);
                 ID3D11ShaderResourceView* nulla = nullptr;
@@ -244,6 +249,15 @@ private:
                 ctx->Flush();
                 sc->ResizeBuffers(0, 1, 1, DXGI_FORMAT_UNKNOWN, 0);
                 W = H = 0;
+            }
+            // Il driver tiene da parte la memoria delle risorse liberate per riusarla, finche' l'app non chiede Trim
+            // (ClearState prima, come vuole la documentazione di IDXGIDevice3::Trim): senza, ridotta e staccata la
+            // superficie, FluidWin restava ~58 MB sopra il riposo; rilasciando tutto (esperimento) tornava giu', ma rifare
+            // device e shader a ogni Win+Tab costa tempo sui PC lenti
+            if (ctx && dev) {
+                ctx->ClearState(); ctx->Flush();
+                IDXGIDevice3* d3 = nullptr;
+                if (SUCCEEDED(dev->QueryInterface(__uuidof(IDXGIDevice3), (void**)&d3)) && d3) { d3->Trim(); d3->Release(); }
             }
         };
         // foto dello schermo sulla GPU (la texture si riusa se la misura e' la stessa)
@@ -277,6 +291,7 @@ private:
                 if (rtv) { rtv->Release(); rtv = nullptr; }
                 ctx->OMSetRenderTargets(0, nullptr, nullptr); ctx->Flush();
                 if (FAILED(sc->ResizeBuffers(0, w, h, DXGI_FORMAT_UNKNOWN, 0))) return false;
+                if (vis && dc) { vis->SetContent(sc); dc->Commit(); }   // (staccata da alleggerisci)
             } else {
                 D3D_FEATURE_LEVEL fl;
                 if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,

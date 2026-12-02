@@ -109,6 +109,7 @@ public:
         for (auto& e : el) if (e.th) DwmUnregisterThumbnail(e.th);
         el.clear();
         ShowWindow(v.fin, SW_HIDE);
+        v.sgonfia();   // (tutto lo schermo: la superficie si riduce finche' resta nascosta)
         inCorso = false;
         if (scelta && IsWindow(scelta)) {
             if (!giaDavanti) {

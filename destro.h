@@ -18,6 +18,7 @@
 #include <exdisp.h>
 #include <shlguid.h>
 #include <uiautomation.h>
+#include <oleacc.h>   // (solo i tipi: AccessibleObjectFromPoint si carica da oleacc.dll al primo uso, vedi mostra)
 #include <string>
 #include <vector>
 #include <functional>
@@ -323,11 +324,48 @@ inline bool mostra(POINT pt, HWND proprietario, const std::function<void(const c
     // l'elemento del clic per UI Automation (Esplora file), tenuto fino alla fine: con due nomi uguali (estensioni
     // nascoste) e' l'unico modo di sapere quale e' stato cliccato (vedi Rinomina). Rilasciato a ogni uscita
     struct ElementoClic { IUIAutomationSelectionItemPattern* p = nullptr; ~ElementoClic() { if (p) p->Release(); } } selClic;
+    bool msaaRisposto = false;
     if (desktop) {
-        // desktop: UI Automation non vede le icone come elementi; si confronta il punto con la posizione di ognuna
+        // desktop: UI Automation non vede le icone come elementi. Si chiede a Windows quale icona c'e' sotto il punto
+        // (MSAA, AccessibleObjectFromPoint: la forma vera di icona e nome). Prima si confrontava il punto con il
+        // rettangolo GetItemPosition + GetSpacing, che non e' quello dell'icona: misurato su un'icona del desktop
+        // (sviluppo\prove\prova_icone_desktop.cpp), su 1295 punti 96 erano dell'icona ma FluidWin dava il menu dello
+        // sfondo, e 298 erano vuoti ma davano il menu del file (audit 1.5.0, B-01). L'indice di MSAA (da 1) e' quello
+        // della lista; si controlla col nome. Se MSAA non risponde (o il nome non torna) resta il rettangolo di prima
+        if (fv) {
+            using FnPunto = HRESULT (WINAPI*)(POINT, IAccessible**, VARIANT*);
+            using FnFinestra = HRESULT (WINAPI*)(IAccessible*, HWND*);
+            static const HMODULE oleacc = LoadLibraryW(L"oleacc.dll");   // (sempre in Windows; mai liberata: vive quanto FluidWin)
+            static const auto daPunto = oleacc ? reinterpret_cast<FnPunto>(GetProcAddress(oleacc, "AccessibleObjectFromPoint")) : nullptr;
+            static const auto finestraDi = oleacc ? reinterpret_cast<FnFinestra>(GetProcAddress(oleacc, "WindowFromAccessibleObject")) : nullptr;
+            IAccessible* acc = nullptr; VARIANT figlio; VariantInit(&figlio);
+            const HRESULT hrPunto = daPunto && finestraDi ? daPunto(pt, &acc, &figlio) : E_NOTIMPL;
+            if (registro) {
+                HWND di = nullptr; if (acc) finestraDi(acc, &di);
+                char b[160]; snprintf(b, 160, "tasto destro: desktop, MSAA 0x%08lx, finestra %s, figlio vt %d valore %ld", (unsigned long)hrPunto,
+                                     di == sotto ? "giusta" : "un'altra", (int)figlio.vt, figlio.vt == VT_I4 ? (long)figlio.lVal : -1L);
+                registro(b);
+            }
+            if (SUCCEEDED(hrPunto) && acc) {
+                HWND di = nullptr; finestraDi(acc, &di);
+                if (di == sotto) {
+                    if (figlio.vt == VT_I4 && figlio.lVal > 0) {
+                        BSTR b = nullptr; int n = 0;
+                        IShellItem* it = nullptr; LPWSTR s = nullptr;
+                        const int i = figlio.lVal - 1;
+                        if (SUCCEEDED(acc->get_accName(figlio, &b)) && b && SUCCEEDED(fv->ItemCount(SVGIO_ALLVIEW, &n)) && i < n &&
+                            SUCCEEDED(fv->GetItem(i, IID_PPV_ARGS(&it))) && it && SUCCEEDED(it->GetDisplayName(SIGDN_NORMALDISPLAY, &s)) && s && !wcscmp(s, b)) {
+                            indiceDesktop = i; msaaRisposto = true;
+                        }
+                        CoTaskMemFree(s); if (it) it->Release(); SysFreeString(b);
+                    } else if (figlio.vt == VT_I4 && figlio.lVal == CHILDID_SELF) msaaRisposto = true;   // lo sfondo, fra le icone
+                }
+                VariantClear(&figlio); acc->Release();
+            }
+        }
         POINT pc = pt; ScreenToClient(sotto, &pc);
-        POINT passo{}; if (fv) fv->GetSpacing(&passo);
-        int n = 0; if (fv) fv->ItemCount(SVGIO_ALLVIEW, &n);
+        POINT passo{}; if (fv && !msaaRisposto) fv->GetSpacing(&passo);
+        int n = 0; if (fv && !msaaRisposto) fv->ItemCount(SVGIO_ALLVIEW, &n);
         for (int i = 0; i < n && i < 5000 && passo.x > 0; i++) {
             PITEMID_CHILD pid = nullptr; POINT pos{};
             if (FAILED(fv->Item(i, &pid)) || !pid) continue;

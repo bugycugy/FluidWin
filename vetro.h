@@ -132,6 +132,19 @@ public:
         }
     }
 
+    // Finestra nascosta: superficie e finestra si riducono a 1x1 (le riporta alla misura posiziona, alla prossima
+    // apertura). Una finestra grande nascosta teneva la sua superficie intera (revisione di Gemini 2.3). Misurato con i
+    // contatori della memoria GPU per processo: le impostazioni a volte restituiscono i loro ~11 MB, la panoramica no (i
+    // suoi ~30 MB li tiene DWM: miniature dal vivo e acrilico a tutto schermo). Il render target resta lo stesso: icone e
+    // anteprime gia' create valgono ancora (giroRt non cambia)
+    void sgonfia() {
+        if (!rt || (W <= 1 && H <= 1)) return;
+        W = H = 1;
+        static_cast<ID2D1HwndRenderTarget*>(rt)->Resize(D2D1::SizeU(1, 1));
+        // anche la finestra: e' layered, e DWM le tiene una superficie della sua misura anche nascosta
+        SetWindowPos(fin, nullptr, 0, 0, 1, 1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW);
+    }
+
     void alfa(double k) { SetLayeredWindowAttributes(fin, 0, (BYTE)std::lround(std::clamp(k, 0.0, 1.0) * 255), LWA_ALPHA); }
 
     IDWriteTextFormat* formato(float pt, DWRITE_FONT_WEIGHT peso = DWRITE_FONT_WEIGHT_NORMAL,
