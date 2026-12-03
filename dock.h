@@ -1947,8 +1947,10 @@ private:
             return std::find(ordineAperte.begin(), ordineAperte.end(), chiave(a)) < std::find(ordineAperte.begin(), ordineAperte.end(), chiave(b));
         });
         // in fondo, come su macOS: la pila dei Download, il cestino e per ultimo il centro di controllo (disegnati dal dock)
-        { Voce p; p.fissata = true; p.avvio = AVVIO_PILA; p.nome = testi::t(L"Download", L"Downloads"); nuove.push_back(std::move(p)); }
-        { Voce c; c.fissata = true; c.avvio = AVVIO_CESTINO; c.nome = testi::t(L"Cestino", L"Recycle Bin"); nuove.push_back(std::move(c)); }
+        // (Download e cestino si possono nascondere dal loro menu, issue #27, PR #38 di CJKaufman: stessa lista delle app
+        // nascoste, con la chiave "aumid:*pila" / "aumid:*cestino"; si rimettono da "App nascoste" come le altre)
+        if (!eNascosta(L"", AVVIO_PILA)) { Voce p; p.fissata = true; p.avvio = AVVIO_PILA; p.nome = testi::t(L"Download", L"Downloads"); nuove.push_back(std::move(p)); }
+        if (!eNascosta(L"", AVVIO_CESTINO)) { Voce c; c.fissata = true; c.avvio = AVVIO_CESTINO; c.nome = testi::t(L"Cestino", L"Recycle Bin"); nuove.push_back(std::move(c)); }
         { Voce c; c.fissata = true; c.avvio = AVVIO_CONTROLLO; c.nome = testi::t(L"Centro di controllo", L"Control Center"); nuove.push_back(std::move(c)); }
         // icone, rimbalzi e dimensioni gia' esistenti si conservano; le voci nuove crescono da zero
         const bool primaVolta = voci.empty();
@@ -1985,7 +1987,9 @@ private:
             if (vecchia.uscente && vecchia.scala < 0.02) continue;
             vecchia.uscente = true; vecchia.finestre.clear(); vecchia.rimbalzoT0 = -1;
             size_t pos = std::min(j, nuove.size());
-            if (vecchia.fissata) { pos = std::min(pos, fissateTot); fissateTot++; }
+            // (una voce di fondo che esce, Download o cestino nascosti, non e' fra le fissate: contandola il separatore
+            // fra fissate e aperte si spostava finche' l'icona si restringeva)
+            if (vecchia.fissata && !voceDiFondo(vecchia.avvio)) { pos = std::min(pos, fissateTot); fissateTot++; }
             else pos = std::max(pos, fissateTot);
             ID2D1Bitmap1* ic = std::exchange(vecchia.icona, nullptr);   // l'icona passa alla voce uscente: estratta prima del move
             Voce u = std::move(vecchia);
@@ -2671,8 +2675,11 @@ private:
             movimento = true;
         }
 
-        // molla dell'ingrandimento: solo col mouse sul dock (non sull'isola di stato)
-        const double obiettivo = (mouseDentro && mouseSulDock) ? 1.0 : 0.0, dt = dtFotogramma / 2;
+        // molla dell'ingrandimento: solo col mouse sul dock (non sull'isola di stato). Ferma col centro di controllo o il
+        // launcher nati dal vetro del dock (PR #47 di CJKaufman): il vetro e' lo stesso, e ingrandendo le icone il pannello
+        // aperto si allargava e tremava; come sul Mac, l'ingrandimento torna a riposo e riprende alla chiusura
+        const bool lenteFerma = centroDalDock || launcherDalDock;
+        const double obiettivo = (mouseDentro && mouseSulDock && !lenteFerma) ? 1.0 : 0.0, dt = dtFotogramma / 2;
         const double kMolla = 520, smorz = 2 * std::sqrt(kMolla) * 0.95;
         for (int i = 0; i < 2; i++) { const double acc = kMolla * (obiettivo - lente) - smorz * lenteVel; lenteVel += acc * dt; lente += lenteVel * dt; }
         if (std::abs(obiettivo - lente) < 0.001 && std::abs(lenteVel) < 0.01) { lente = obiettivo; lenteVel = 0; }
@@ -2717,7 +2724,7 @@ private:
 
         // tirato dal mouse: il fondo si allunga un poco verso il puntatore e torna con una piccola oscillazione
         double tx = 0, ty = 0;
-        if (mouseDentro && mouseSulDock) {
+        if (mouseDentro && mouseSulDock && !lenteFerma) {
             tx = std::clamp((mouseX - W / 2.0f) / (tot / 2 + PAD), -1.0f, 1.0f) * 7 * dpi;
             ty = 5 * dpi;
         }
@@ -5081,10 +5088,13 @@ private:
                 x.disattivata = !pieno;
                 vv.push_back(menu::separatore()); vv.push_back(x);
             }
+            vv.push_back(menu::separatore());
+            vv.push_back(menu::voce(testi::t(L"Nascondi dal dock", L"Hide from dock"), 3));
             SetForegroundWindow(icone);
             const int s = (int)menu::mostra(vv, puntoMenu(pt), icone, lato == 0);
             if (s == 1) ShellExecuteW(nullptr, L"open", c ? L"shell:RecycleBinFolder" : cartellaDownload().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             if (s == 2) { SHEmptyRecycleBinW(icone, nullptr, 0); dirty = true; }   // (chiede conferma Windows)
+            if (s == 3) nascondiApp(L"", v.avvio, v.nome);
             return;
         }
         // eseguibile vero sul disco (non quelli protetti delle app dello Store ne' ApplicationFrameHost)
