@@ -4612,7 +4612,10 @@ private:
         const HWND fg = GetForegroundWindow();
         wchar_t c[64] = L""; if (fg) GetClassNameW(fg, c, 64);
         if (fg && wcsncmp(c, L"FluidWin.", 9)) fgLingua = fg;
-        const HWND da = finestraInput((fgLingua && IsWindow(fgLingua)) ? fgLingua : fg);
+        // (pannello nostro in primo piano: la tastiera del nostro thread e' quella di tutti, vedi cambiaLingua; quella
+        // dell'app sullo sfondo si aggiorna solo quando torna davanti)
+        const bool nostro = fg && GetWindowThreadProcessId(fg, nullptr) == GetCurrentThreadId();
+        const HWND da = nostro ? fg : finestraInput((fgLingua && IsWindow(fgLingua)) ? fgLingua : fg);
         const HKL k = GetKeyboardLayout(da ? GetWindowThreadProcessId(da, nullptr) : 0);
         if (k && k != linguaAttuale) segnaLingua(k);
     }
@@ -4641,12 +4644,21 @@ private:
         linguaAttuale = k; siglaLingua = siglaDi(k);
         if (pannelloTipo == P_CONTROLLO) pDirty = true;
     }
+    // Dal centro di controllo il primo piano e' il pannello (thread principale di FluidWin): WM_INPUTLANGCHANGEREQUEST
+    // postato all'app sullo sfondo lo ignorano Progman di Explorer e le app Chrome/Electron (registro dell'utente: due
+    // clic, tastiera invariata; provato su Progman). Con l'impostazione di serie di Windows (stessa lingua per tutte le
+    // app) cambia la tastiera di tutti quella del thread in primo piano: qui la nostra, con ActivateKeyboardLayout; l'app
+    // la prende tornando davanti (sviluppo\prove\prova_tsf.cpp: app di un altro processo che ignora il messaggio, cambiata
+    // al ritorno). Il messaggio all'app resta, per l'opzione "lingua diversa per ogni app"
     void cambiaLingua(HKL k) {
-        const HWND a = finestraInput((fgLingua && IsWindow(fgLingua)) ? fgLingua : GetForegroundWindow());
-        const bool ok = a && PostMessageW(a, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)k);
-        // (finestra elevata: UIPI scarta il messaggio, la lingua resta; il timer rilegge quella vera)
-        if (registro) { char b[160]; snprintf(b, 160, "lingua della tastiera: %ls a %p %s", siglaDi(k).c_str(), (void*)a, ok ? "chiesta" : "non postata"); scrivi(b); }
-        if (ok) segnaLingua(k);
+        const HWND fg = GetForegroundWindow();
+        const bool nostro = fg && GetWindowThreadProcessId(fg, nullptr) == GetCurrentThreadId();
+        const bool attivata = nostro && ActivateKeyboardLayout(k, 0) != nullptr;
+        const HWND a = finestraInput((fgLingua && IsWindow(fgLingua)) ? fgLingua : fg);
+        const bool postata = a && !(nostro && a == fg) && PostMessageW(a, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)k);
+        // (finestra elevata: UIPI scarta il messaggio; il timer rilegge quella vera)
+        if (registro) { char b[192]; snprintf(b, 192, "lingua della tastiera: %ls, primo piano nostro %s, messaggio a %p %s", siglaDi(k).c_str(), nostro ? (attivata ? "cambiato" : "non cambiato") : "no", (void*)a, postata ? "postato" : "non postato"); scrivi(b); }
+        if (attivata || postata) segnaLingua(k);
     }
     void linguaSuccessiva() {
         if (lingue.size() < 2) return;
