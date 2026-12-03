@@ -2389,6 +2389,8 @@ static bool cambioDesktopAttivo() { return gDesktopT0 >= 0; }
 
 static BOOL CALLBACK monitorPerFoto(HMONITOR, HDC, LPRECT r, LPARAM l) { ((std::vector<RECT>*)l)->push_back(*r); return TRUE; }
 
+static void passo(double t);
+
 // (thread principale) la freccia trattenuta dal gancio: foto se le animazioni sono accese, poi la freccia a Windows
 static void cambioDesktop(UINT vk) {
     for (auto& f : gFotoDesktop) f.foto.libera();
@@ -2397,13 +2399,39 @@ static void cambioDesktop(UINT vk) {
         std::vector<RECT> schermi; EnumDisplayMonitors(nullptr, nullptr, monitorPerFoto, (LPARAM)&schermi);
         for (const RECT& r : schermi) { FotoDesktop f; f.rc = r; if (fotoSchermo(r, f.foto)) gFotoDesktop.push_back(f); }
     }
-    // la stessa freccia, iniettata: il gancio lascia passare i tasti iniettati (Ctrl e Win sono ancora premuti)
-    INPUT in[2]{};
-    for (auto& i : in) { i.type = INPUT_KEYBOARD; i.ki.wVk = (WORD)vk; i.ki.wScan = (WORD)MapVirtualKeyW(vk, MAPVK_VK_TO_VSC); i.ki.dwFlags = KEYEVENTF_EXTENDEDKEY; }
-    in[1].ki.dwFlags |= KEYEVENTF_KEYUP;
-    SendInput(2, in, sizeof(INPUT));
-    if (!gFotoDesktop.empty()) { gDesktopT0 = ora(); PostMessageW(gMessaggi, WM_NULL, 0, 0); }
-    logf("cambio di desktop (%s): %zu foto", vk == VK_RIGHT ? "destra" : "sinistra", gFotoDesktop.size());
+    // la foto va a schermo prima che Windows cambi desktop (come in preparaCopia): prima la freccia partiva subito e la
+    // foto arrivava al fotogramma dopo, e con la superficie del genio ridotta a riposo (ResizeBuffers grande quanto lo
+    // schermo al primo fotogramma) poteva vedersi il desktop nuovo, poi quello vecchio, poi la sfumatura
+    if (!gFotoDesktop.empty()) {
+        gDesktopT0 = ora();
+        passo(tempoProssimoFotogramma());
+        if (!gGenio.visibile || gGenio.perso || FAILED(DwmFlush())) {
+            for (auto& f : gFotoDesktop) f.foto.libera();
+            gFotoDesktop.clear(); gDesktopT0 = -1;
+        }
+    }
+    // la stessa freccia, iniettata (il gancio lascia passare i tasti iniettati). Ctrl e Win possono essere gia' stati
+    // lasciati se le foto hanno tardato (PC lento, schermo intero sotto sforzo): una freccia da sola andrebbe all'app in
+    // primo piano e il desktop non cambierebbe, quindi i modificatori lasciati si rimandano intorno alla freccia (con la
+    // maschera 0xE8 prima del rilascio di Win, che altrimenti aprirebbe lo Start)
+    const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool win = (GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000);
+    INPUT in[8]{};
+    UINT n = 0;
+    auto tasto = [&](WORD v, DWORD fl) {
+        INPUT& i = in[n++]; i.type = INPUT_KEYBOARD; i.ki.wVk = v; i.ki.dwFlags = fl;
+        if (v != 0xE8) i.ki.wScan = (WORD)MapVirtualKeyW(v, MAPVK_VK_TO_VSC);
+    };
+    if (!win) tasto(VK_LWIN, KEYEVENTF_EXTENDEDKEY);
+    if (!ctrl) tasto(VK_LCONTROL, 0);
+    tasto((WORD)vk, KEYEVENTF_EXTENDEDKEY);
+    tasto((WORD)vk, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP);
+    if (!ctrl) tasto(VK_LCONTROL, KEYEVENTF_KEYUP);
+    if (!win) { tasto(0xE8, 0); tasto(0xE8, KEYEVENTF_KEYUP); tasto(VK_LWIN, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP); }
+    SendInput(n, in, sizeof(INPUT));
+    if (!gFotoDesktop.empty()) PostMessageW(gMessaggi, WM_NULL, 0, 0);
+    logf("cambio di desktop (%s): %zu foto%s%s", vk == VK_RIGHT ? "destra" : "sinistra", gFotoDesktop.size(),
+         ctrl ? "" : ", Ctrl rimandato", win ? "" : ", Win rimandato");
 }
 
 static void elementiCambioDesktop(double t, std::vector<genio::Elemento>& el) {
@@ -4127,6 +4155,8 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
             // freccia li prende gFrecciaPresa, qui sopra; Win e Ctrl passano come sempre
             if (gWinGiu && giu && (k->vkCode == VK_LEFT || k->vkCode == VK_RIGHT) && viva && gLauncherTasto &&
                 (GetAsyncKeyState(VK_CONTROL) & 0x8000) && !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && !(GetAsyncKeyState(VK_MENU) & 0x8000)) {
+                // finestra elevata in primo piano: SendInput verso di lei e' scartato (UIPI), il tasto resta a Windows
+                if (GetAncestor(GetForegroundWindow(), GA_ROOT) == gFgNonRaggiungibile.load()) return CallNextHookEx(nullptr, code, w, l);
                 gFrecciaPresa = k->vkCode;
                 gWinConAltro = true; gWinMaschera = true;   // (Win lasciato prima della freccia rimandata: niente Start)
                 PostMessageW(gMessaggi, WM_CAMBIO_DESKTOP, k->vkCode, 0);

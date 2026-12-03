@@ -1498,8 +1498,11 @@ inline auto Motore::disegnaControllo(bool scuro, D2D1_COLOR_F ink) -> void {
     y += sh + 6 * dpi + ex * 0.22f;
     // (il tasto del risparmio energia e' un quadrato con la foglia, a destra: il resto della riga va all'uscita audio,
     // il cui nome prima si tagliava presto; la scritta "Risparmio energia" occupava meta' riga, richiesta dell'utente)
+    // (con due o piu' tastiere in Windows, a sinistra della foglia un quadrato uguale con la sigla della tastiera: clic
+    // la successiva, tasto destro l'elenco; vedi aggiornaLingua in dock.h)
     const float latoEnergia = 32 * dpi;
-    const D2D1_RECT_F ru = {8 * dpi, y, PW - 16 * dpi - 6 * dpi - latoEnergia, y + 32 * dpi};
+    const bool conLingua = lingue.size() > 1;
+    const D2D1_RECT_F ru = {8 * dpi, y, PW - 16 * dpi - 6 * dpi - latoEnergia - (conLingua ? latoEnergia + 6 * dpi : 0), y + 32 * dpi};
     evidenzia(aggiungi(ru, A_AUDIO, 0), ru, scuro, 6 * dpi);
     pennello->SetColor({ink.r, ink.g, ink.b, ink.a * 0.62f});
     scrivi(testi::t(L"Uscita", L"Output"), fmtSotto, {16 * dpi, y, 76 * dpi, y + 32 * dpi});
@@ -1514,6 +1517,14 @@ inline auto Motore::disegnaControllo(bool scuro, D2D1_COLOR_F ink) -> void {
     evidenzia(aggiungi(re, A_RISPARMIO, 0),re,scuro,8*dpi);
     pennello->SetColor(ink);
     simboloFoglia((re.left + re.right) / 2, (re.top + re.bottom) / 2, risparmio);
+    if (conLingua) {
+        const D2D1_RECT_F rl = {re.left - 6 * dpi - latoEnergia, y, re.left - 6 * dpi, ru.bottom};
+        pennello->SetColor(D2D1::ColorF(ink.r, ink.g, ink.b, .08f));
+        dc->FillRoundedRectangle({rl, 8 * dpi, 8 * dpi}, pennello);
+        evidenzia(aggiungi(rl, A_LINGUA, 0), rl, scuro, 8 * dpi);
+        pennello->SetColor(ink);
+        scrivi(siglaLingua, fmtNome, rl);
+    }
 
     // scorciatoie tonde
     y += 32 * dpi + 10 * dpi + ex * 0.22f;
@@ -2453,6 +2464,7 @@ inline auto Motore::eseguiPannello(const Elemento& e) -> void {
             if (!sistema::Sistema::cambiaRisparmioEnergia(!risparmioEnergiaAttivo()))
                 scrivi("risparmio energia: comando diretto non disponibile");
             break;
+        case A_LINGUA:       linguaSuccessiva(); break;
         case A_IMPOSTAZIONI: chiudiPannello(); apriPagina(L"ms-settings:"); break;
         case A_NOTIFICA:
             // come toccare una notifica: si apre l'app e la notifica se ne va
@@ -2529,6 +2541,7 @@ inline LRESULT CALLBACK Motore::procPannello(HWND h, UINT m, WPARAM w, LPARAM l)
             const int e = d->elementoIn(x, y);
             if (e >= 0 && d->elementi[e].azione == A_RETE) { d->chiudiPannello(); apriPagina(L"ms-settings:network-status"); return 0; }
             if (e >= 0 && d->elementi[e].azione == A_BLUETOOTH) { d->chiudiPannello(); apriPagina(L"ms-settings:bluetooth"); return 0; }
+            if (e >= 0 && d->elementi[e].azione == A_LINGUA) { POINT pt{(LONG)x, (LONG)y}; ClientToScreen(h, &pt); d->menuLingue(pt, h); return 0; }
             if (e < 0 || d->elementi[e].azione != A_APP) return 0;
             POINT pt{(LONG)x, (LONG)y}; ClientToScreen(h, &pt);
             const int indice = d->elementi[e].indice;

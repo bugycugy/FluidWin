@@ -3440,6 +3440,7 @@ private:
     // ora, testa del dock e (solo a pannello aperto e su evento) audio e rete: niente sondaggi COM/IP a riposo
     void aggiornaStato(bool tutto) {
         if (!tutto) ++conteggioTimer;
+        aggiornaLingua();
         SYSTEMTIME st; GetLocalTime(&st);
         wchar_t b[96];
         swprintf(b, 96, L"%02d:%02d", st.wHour, st.wMinute);
@@ -3559,7 +3560,7 @@ private:
     widget::Istantanea wid;              // l'ultima copia, per il disegno
     jumplist::Indice jumpList;           // comandi delle app (tasto destro sulle icone), letti dai file di Windows
     IDWriteTextFormat* fmtNotizia = nullptr;
-    enum Azione { A_APP, A_TUTTE, A_RETE, A_BLUETOOTH, A_VOLUME, A_MUTO, A_AUDIO, A_SCHERMO, A_ENERGIA, A_RISPARMIO, A_IMPOSTAZIONI,
+    enum Azione { A_APP, A_TUTTE, A_RETE, A_BLUETOOTH, A_VOLUME, A_MUTO, A_AUDIO, A_SCHERMO, A_ENERGIA, A_RISPARMIO, A_LINGUA, A_IMPOSTAZIONI,
                   A_NOTIFICA, A_RIMUOVI, A_CANCELLA, A_IMPOST_NOTIFICHE, A_TEMA, A_FLUIDWIN, A_LUMINOSITA,
                   A_WIDGET, A_SFONDO, A_NOTIZIA, A_NOTIFICHE, A_INDIETRO, A_SVEGLIO, A_SILENZIO, A_TIMER, A_MICROFONO,
                   A_MIXER_VOL, A_MIXER_MUTO, A_MIXER_PRED, A_ALTRE_USCITE,
@@ -4537,6 +4538,137 @@ private:
             pennello->SetColor(D2D1::ColorF(1, 1, 1, alfa));
             dc->FillEllipse({{k == 0 ? p.right - lh : p.left + lh, y}, rk, rk}, pennello);
         }
+    }
+
+    // ---- lingua della tastiera (le lingue scelte nelle impostazioni di Windows; non tutti conoscono Win+Spazio) ----
+    // Si legge quella del primo piano (in Windows e' per thread) ogni 500 ms col timer del dock: tre chiamate di poche
+    // decine di microsecondi, nessun risveglio in piu'. Il cambio e' quello che Windows fa da Win+Spazio per la finestra
+    // in primo piano: WM_INPUTLANGCHANGEREQUEST postato a lei (la sua DefWindowProc attiva la lingua; con l'opzione
+    // di Windows "lingua diversa per ogni app" spenta, quella di serie, vale per tutte)
+    // Tasto nel centro di controllo, accanto alla foglia (prima era una voce del dock: scelta dell'utente)
+    std::vector<HKL> lingue;              // in ordine, come le elenca Windows (vuoto o una sola: niente tasto)
+    HKL linguaAttuale = nullptr;
+    HWND fgLingua = nullptr;              // ultima finestra in primo piano non di FluidWin: il centro di controllo la toglie
+    std::wstring siglaLingua;             // "ITA", "ENG": come la barra di Windows (ISO 639-2)
+
+    static std::wstring localeLingua(HKL k) {
+        wchar_t n[LOCALE_NAME_MAX_LENGTH] = L"";
+        if (!LCIDToLocaleName(MAKELCID(LOWORD((UINT_PTR)k), SORT_DEFAULT), n, LOCALE_NAME_MAX_LENGTH, 0)) return L"";
+        return n;
+    }
+    // la sigla e' quella della disposizione dei tasti (parola alta dell'HKL), non della lingua: sul PC dell'utente
+    // "inglese" e "italiano" sono due tastiere della stessa lingua, l'italiano (HKL 04090410 e 04100410), e con la
+    // lingua erano due "ITA". Le disposizioni speciali (Fxxx: Dvorak, varianti) non portano una lingua: quella della lingua
+    static LANGID linguaTasti(HKL k) {
+        const WORD alta = HIWORD((UINT_PTR)k);
+        return (alta & 0xF000) == 0xF000 || !alta ? LOWORD((UINT_PTR)k) : alta;
+    }
+    static std::wstring siglaDi(HKL k) {
+        wchar_t s[16] = L"", n[LOCALE_NAME_MAX_LENGTH] = L"";
+        if (!LCIDToLocaleName(MAKELCID(linguaTasti(k), SORT_DEFAULT), n, LOCALE_NAME_MAX_LENGTH, 0) ||
+            !GetLocaleInfoEx(n, LOCALE_SISO639LANGNAME2, s, 16)) return L"?";
+        CharUpperBuffW(s, (DWORD)wcslen(s));
+        return s;
+    }
+    // nome della disposizione ("Stati Uniti", "Italiano") dal registro delle tastiere di Windows, solo per le normali
+    static std::wstring nomeTasti(HKL k) {
+        const WORD alta = HIWORD((UINT_PTR)k);
+        if ((alta & 0xF000) == 0xF000) return L"";
+        wchar_t chiave[96]; swprintf(chiave, 96, L"SYSTEM\\CurrentControlSet\\Control\\Keyboard Layouts\\%08X", (unsigned)(alta ? alta : LOWORD((UINT_PTR)k)));
+        HKEY h = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, chiave, 0, KEY_READ, &h) != ERROR_SUCCESS) return L"";
+        wchar_t s[128] = L""; DWORD n = sizeof(s);
+        if (RegLoadMUIStringW(h, L"Layout Display Name", s, sizeof(s), &n, 0, nullptr) != ERROR_SUCCESS) {   // (nella lingua di Windows)
+            n = sizeof(s); s[0] = 0;
+            if (RegGetValueW(h, nullptr, L"Layout Text", RRF_RT_REG_SZ, nullptr, s, &n) != ERROR_SUCCESS) s[0] = 0;
+        }
+        RegCloseKey(h);
+        return s;
+    }
+    std::wstring nomeLingua(HKL k) const {
+        if (!k) return testi::t(L"Lingua della tastiera", L"Keyboard language");
+        wchar_t s[128] = L"";
+        const std::wstring loc = localeLingua(k);
+        std::wstring n = (!loc.empty() && GetLocaleInfoEx(loc.c_str(), LOCALE_SLOCALIZEDDISPLAYNAME, s, 128)) ? s : siglaDi(k);
+        // piu' tastiere della stessa lingua: il nome della disposizione le distingue, come nel menu di Windows
+        int uguali = 0;
+        for (HKL x : lingue) if (LOWORD((UINT_PTR)x) == LOWORD((UINT_PTR)k)) uguali++;
+        if (uguali > 1) { const std::wstring t = nomeTasti(k); if (!t.empty()) n += L" – " + t; }
+        return n;
+    }
+
+    // (timer del dock) elenco delle lingue e quella in uso
+    void aggiornaLingua() {
+        if (conteggioTimer % 4 == 0 || lingue.empty()) {   // l'elenco ogni 2 s: si cambia di rado (impostazioni di Windows)
+            HKL buf[64]; const int n = GetKeyboardLayoutList(64, buf);
+            std::vector<HKL> nuove(buf, buf + std::max(0, n));
+            if (nuove != lingue) {
+                lingue = std::move(nuove);
+                if (pannelloTipo == P_CONTROLLO) pDirty = true;   // il tasto compare o sparisce
+                if (registro) { char b[64]; snprintf(b, 64, "lingue della tastiera: %zu", lingue.size()); scrivi(b); }
+            }
+        }
+        if (lingue.size() < 2) return;
+        const HWND fg = GetForegroundWindow();
+        wchar_t c[64] = L""; if (fg) GetClassNameW(fg, c, 64);
+        if (fg && wcsncmp(c, L"FluidWin.", 9)) fgLingua = fg;
+        const HWND da = finestraInput((fgLingua && IsWindow(fgLingua)) ? fgLingua : fg);
+        const HKL k = GetKeyboardLayout(da ? GetWindowThreadProcessId(da, nullptr) : 0);
+        if (k && k != linguaAttuale) segnaLingua(k);
+    }
+    // la finestra che riceve davvero i tasti (idea della PR #44 di CJKaufman): per le app dello Store il primo piano e'
+    // la cornice ApplicationFrameWindow di ApplicationFrameHost, che ha un suo thread (e una sua tastiera); l'app e' la
+    // CoreWindow figlia. Poi il controllo col fuoco di quel thread, a cui Windows manda i tasti
+    static HWND finestraInput(HWND h) {
+        if (!h) return nullptr;
+        wchar_t c[64] = L"";
+        // (fra tutti i discendenti: nella Calcolatrice la CoreWindow non e' una figlia diretta e FindWindowEx non la trova)
+        if (GetClassNameW(h, c, 64) && !wcscmp(c, L"ApplicationFrameWindow")) {
+            HWND core = nullptr;
+            EnumChildWindows(h, [](HWND f, LPARAM l) -> BOOL {
+                wchar_t k[64] = L"";
+                if (GetClassNameW(f, k, 64) && !wcscmp(k, L"Windows.UI.Core.CoreWindow")) { *(HWND*)l = f; return FALSE; }
+                return TRUE;
+            }, (LPARAM)&core);
+            if (core) h = core;
+        }
+        GUITHREADINFO g{}; g.cbSize = sizeof(g);
+        const DWORD tid = GetWindowThreadProcessId(h, nullptr);
+        if (tid && GetGUIThreadInfo(tid, &g) && g.hwndFocus) return g.hwndFocus;
+        return h;
+    }
+    void segnaLingua(HKL k) {
+        linguaAttuale = k; siglaLingua = siglaDi(k);
+        if (pannelloTipo == P_CONTROLLO) pDirty = true;
+    }
+    void cambiaLingua(HKL k) {
+        const HWND a = finestraInput((fgLingua && IsWindow(fgLingua)) ? fgLingua : GetForegroundWindow());
+        const bool ok = a && PostMessageW(a, WM_INPUTLANGCHANGEREQUEST, 0, (LPARAM)k);
+        // (finestra elevata: UIPI scarta il messaggio, la lingua resta; il timer rilegge quella vera)
+        if (registro) { char b[160]; snprintf(b, 160, "lingua della tastiera: %ls a %p %s", siglaDi(k).c_str(), (void*)a, ok ? "chiesta" : "non postata"); scrivi(b); }
+        if (ok) segnaLingua(k);
+    }
+    void linguaSuccessiva() {
+        if (lingue.size() < 2) return;
+        size_t i = 0;
+        while (i < lingue.size() && lingue[i] != linguaAttuale) i++;
+        cambiaLingua(lingue[i < lingue.size() ? (i + 1) % lingue.size() : 0]);
+    }
+
+    // tasto destro sul tasto della lingua del centro di controllo: tutte le tastiere, spuntata quella in uso
+    void menuLingue(POINT pt, HWND h) {
+        const std::vector<HKL> elenco = lingue;   // (copia: il menu ha un suo ciclo dei messaggi)
+        std::vector<menu::Voce> vv = {menu::titolo(testi::t(L"Lingua della tastiera", L"Keyboard language"))};
+        for (size_t k = 0; k < elenco.size(); k++) {
+            auto x = menu::voce(nomeLingua(elenco[k]), 100 + (UINT)k);
+            x.spuntata = elenco[k] == linguaAttuale;
+            vv.push_back(x);
+        }
+        vv.push_back(menu::separatore());
+        vv.push_back(menu::voce(testi::t(L"Impostazioni della tastiera…", L"Keyboard settings…"), 2));
+        const int s = (int)menuScheda(vv, pt, h);
+        if (s >= 100 && s - 100 < (int)elenco.size()) cambiaLingua(elenco[s - 100]);
+        if (s == 2) { chiudiPannello(); apriPagina(L"ms-settings:keyboard"); }
     }
 
     bool renderLauncher();

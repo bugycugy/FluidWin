@@ -335,7 +335,7 @@ inline bool mostra(POINT pt, HWND proprietario, const std::function<void(const c
         if (fv) {
             using FnPunto = HRESULT (WINAPI*)(POINT, IAccessible**, VARIANT*);
             using FnFinestra = HRESULT (WINAPI*)(IAccessible*, HWND*);
-            static const HMODULE oleacc = LoadLibraryW(L"oleacc.dll");   // (sempre in Windows; mai liberata: vive quanto FluidWin)
+            static const HMODULE oleacc = LoadLibraryExW(L"oleacc.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);   // (solo da System32, non dalla cartella dell'exe; sempre in Windows; mai liberata: vive quanto FluidWin)
             static const auto daPunto = oleacc ? reinterpret_cast<FnPunto>(GetProcAddress(oleacc, "AccessibleObjectFromPoint")) : nullptr;
             static const auto finestraDi = oleacc ? reinterpret_cast<FnFinestra>(GetProcAddress(oleacc, "WindowFromAccessibleObject")) : nullptr;
             IAccessible* acc = nullptr; VARIANT figlio; VariantInit(&figlio);
