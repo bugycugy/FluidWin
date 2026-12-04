@@ -86,13 +86,18 @@ inline auto Motore::apriPannello(int tipo) -> void {
         ordinaPannello();
         return;
     }
-    if (tipo == P_CONTROLLO) { leggiTaraturaLaboratorio(); sincronizzaControllo(); }
+    leggiTaraturaLaboratorio();   // (soglia della goccia e misure: valgono per ogni vista, vedi centroDalDock)
+    if (tipo == P_CONTROLLO) sincronizzaControllo();
     pannelloTipo = tipo; pChiusura = false; pT0 = adesso(); pK = -1;
     aggiornaTimerBordo();
     dirty = true;   // il dock risale subito con il pannello (aperto anche dal notch o da Win+N: senza, aspettava il suo timer)
     pSopra = pPremuto = -1; evidP.clear(); trascinaVolume = false; pMouseDentro = false;
     PW = PWMAX;
-    centroDalDock = tipo == P_CONTROLLO && vetro && !IsRectEmpty(&baseVetroCentro);
+    // ogni vista aperta da fuori (notifiche dalla data del dock o dal notch, Win+N, pannelli dell'isola) nasce dal vetro
+    // del dock come il centro di controllo: unita col dock corto, a goccia col dock lungo. Prima solo il centro di
+    // controllo; le altre avevano un vetro loro che cresceva dall'icona, e la stessa vista aveva due aspetti diversi a
+    // seconda che ci si arrivasse dal centro o dalla data (richiesta dell'utente, 1.5.0)
+    centroDalDock = vetro && !IsRectEmpty(&baseVetroCentro);
     centroSeparato = centroDalDock && (lunghezzaBaseDock() > sogliaSplitDock * dpi);
     // spazio vero accanto all'icona del centro di controllo (schermi bassi, scala al 150%: 1080 px sono 720 punti):
     // nessuna vista lo supera. Il pannello sta dal lato interno del dock: sopra l'icona (dock in basso), sotto (in alto),
