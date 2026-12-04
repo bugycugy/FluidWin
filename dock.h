@@ -2227,6 +2227,7 @@ private:
     // un clic fuori dal centro di controllo lo chiude anche se non ha mai avuto il primo piano (su alcuni PC Windows non
     // glielo da' e WM_ACTIVATE non arriva): non dipende piu' dal fuoco per chiudersi, e quindi nemmeno per restare aperto
     bool clicPrima = false;
+    double chiusoDaClicFuori = -1;   // quando un clic fuori ha chiuso il pannello (vedi apriCentro)
     void controllaClicFuori() {
         const bool clic = ((GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON)) & 0x8000) != 0;
         const bool nuovo = clic && !clicPrima;
@@ -2235,8 +2236,24 @@ private:
         POINT pt; GetCursorPos(&pt);
         RECT rp{}; if (pannello && GetWindowRect(pannello, &rp) && PtInRect(&rp, pt)) return;
         const RECT is = rettIsolaSchermo(); if (PtInRect(&is, pt)) return;   // l'icona del centro: decide il suo clic
+        // l'icona del centro e la data in fondo al dock, con la stessa misura del clic del dock (iconaInPunto: mezzo
+        // spazio per lato e qualche pixel in piu'; oraInPunto): decide il loro clic, che chiude il pannello. Prima qui
+        // contava solo l'icona stretta e la data per niente: un clic sulla data (o sul bordo dell'icona) a pannello
+        // aperto lo chiudeva da qui e subito dopo il clic del dock lo trovava "in chiusura" e lo riapriva (stress test
+        // della 1.5.0: 8 volte su 10 dalla data, 9 su 10 dal bordo dell'icona)
+        {
+            float lx = 0, ly = 0; logicoSchermo(pt, lx, ly);
+            const int i = iconaInPunto(lx, ly);
+            if ((i >= 0 && voci[i].avvio == AVVIO_CONTROLLO) || oraInPunto(lx, ly)) return;
+        }
         if (schedaFinestra(WindowFromPoint(pt))) return;
-        scrivi("centro di controllo: clic fuori, si chiude");
+        if (registro) {
+            char b[160];
+            snprintf(b, sizeof(b), "centro di controllo: clic fuori, si chiude (punto %ld,%ld; icona del centro %ld,%ld-%ld,%ld)",
+                     pt.x, pt.y, is.left, is.top, is.right, is.bottom);
+            scrivi(b);
+        }
+        chiusoDaClicFuori = adesso();
         chiudiTutte();
     }
 

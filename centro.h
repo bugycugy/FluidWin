@@ -2668,6 +2668,10 @@ inline auto Motore::apriCentro(int tipo) -> void {
         cambiaVista(tipo, {PW / 2, PH / 2});   // (da fuori: la vista nuova si apre dal centro)
         return;
     }
+    // la stessa vista appena chiusa da un clic fuori (controllaClicFuori): e' lo stesso clic, arrivato anche a chi la
+    // apre (il notch, che non e' escluso dal clic fuori perche' i suoi clic sulla musica aprono l'app). Senza, il
+    // pannello si chiudeva e si riapriva subito, come faceva la data del dock (stress test della 1.5.0)
+    if (pChiusura && pannelloTipo == tipo && adesso() - chiusoDaClicFuori < 0.4) { scrivi("centro di controllo: gia' chiuso dallo stesso clic"); return; }
     apriPannello(tipo);
 }
 
