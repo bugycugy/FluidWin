@@ -94,10 +94,21 @@ public:
         misuraOra(); bersagli(); ridisegna();
     }
 
-    // schermo su cui sta (in alto al centro) e scala del dock
+    // schermo su cui sta (in alto al centro) e scala del dock. Tutte le misure del notch passano da dpi, quindi la
+    // dimensione scelta nelle impostazioni (issue #48: su un 27" a 1080p era piccolo) e' un fattore in piu' sulla scala
     void posto(const RECT& s, float d) {
-        schermo = s; dpi = d;
+        schermo = s; dpiSchermo = d; dpi = d * grandezza;
         superficie(); misuraOra(); bersagli(true); ridisegna();
+    }
+
+    // impostazione "Dimensione del notch": 0 piccolo, 1 normale, 2 grande. Vero se e' cambiata
+    bool dimensione(int k) {
+        static constexpr float FATTORI[3] = {0.85f, 1.0f, 1.25f};
+        const float m = FATTORI[std::clamp(k, 0, 2)];
+        if (m == grandezza) return false;
+        grandezza = m;
+        if (fin) posto(schermo, dpiSchermo);   // (prima di crea basta il fattore: posto arriva dopo)
+        return true;
     }
 
     // dock acceso o spento
@@ -215,7 +226,7 @@ private:
     bool acceso = false, visibile = false, abilitato = true;
     int modoAtt = NORMALE;
     RECT schermo{};
-    float dpi = 1, fDpi = 0;
+    float dpi = 1, fDpi = 0, dpiSchermo = 1, grandezza = 1;   // dpi: scala dello schermo (dpiSchermo) per la dimensione scelta
     std::wstring testoOra, testoGiorno;
     const wchar_t *fontTesto = L"Segoe UI Variable Text", *fontTitoli = L"Segoe UI Variable Display";
     IDWriteTextFormat *fOra = nullptr, *fGiorno = nullptr, *fTitolo = nullptr, *fPiccolo = nullptr, *fTesto = nullptr, *fNumero = nullptr, *fGrande = nullptr;

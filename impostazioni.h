@@ -41,6 +41,7 @@ struct Valori {
     bool menuDestro = true;       // menu del tasto destro di FluidWin su desktop ed Esplora file (destro.h)
     bool notch = true;            // il notch in alto al centro sempre visibile (spento: a scomparsa, scende solo per volume, notifiche e avvisi; musica e timer nel dock)
     bool oraDock = false;         // ora e data in fondo al dock, dopo il centro di controllo
+    int notchDimensione = 1;      // dimensione del notch: 0 piccolo, 1 normale, 2 grande (issue #48)
     int dockLato = 0;             // bordo del dock: 0 in basso, 1 in alto, 2 a sinistra, 3 a destra (1.3.0, Fase 3; il notch va in basso col dock in alto)
     bool dockAuto = true;         // dock a scomparsa sotto le finestre ingrandite o che lo coprono
     int dockSfocatura = SFOCATURA.predefinito;    // raggio in pixel a 96 DPI
@@ -136,6 +137,7 @@ inline void carica() {
     v.volume = leggiDword(L"Volume", 1); v.angolo = leggiDword(L"AngoloPanoramica", 1); v.winTab = leggiDword(L"WinTab", 1);
     v.winS = leggiDword(L"WinS", 1); v.tastoWin = leggiDword(L"TastoWin", 1); v.banner = leggiDword(L"Banner", 0); v.menuDestro = leggiDword(L"MenuDestro", 1);
     v.notch = leggiDword(L"Notch", 1); v.oraDock = leggiDword(L"OraDock", 0);
+    { const DWORD n = leggiDword(L"NotchDimensione", 1); v.notchDimensione = n <= 2 ? (int)n : 1; }
     v.dockAuto = leggiDword(L"DockAutoNascosto", 1);
     { const DWORD l = leggiDword(L"DockLato", 0); v.dockLato = l <= 3 ? (int)l : 0; }
     // La vecchia opacità attenuava tutto il vetro. La scala 20..100 corrisponde ora a una
@@ -170,7 +172,7 @@ inline void salva() {
     scriviDword(L"Apertura", v.apertura); scriviDword(L"OndaRicerca", v.onda); scriviDword(L"Riduzione", (DWORD)v.riduzione); scriviDword(L"Angoli", (DWORD)v.angoli);
     scriviDword(L"Volume", v.volume); scriviDword(L"AngoloPanoramica", v.angolo); scriviDword(L"WinTab", v.winTab);
     scriviDword(L"WinS", v.winS); scriviDword(L"TastoWin", v.tastoWin); scriviDword(L"Banner", v.banner); scriviDword(L"MenuDestro", v.menuDestro); scriviDword(L"Lingua", (DWORD)v.lingua);
-    scriviDword(L"Notch", v.notch); scriviDword(L"OraDock", v.oraDock);
+    scriviDword(L"Notch", v.notch); scriviDword(L"OraDock", v.oraDock); scriviDword(L"NotchDimensione", (DWORD)v.notchDimensione);
     scriviDword(L"DockAutoNascosto", v.dockAuto); scriviDword(L"DockLato", (DWORD)v.dockLato);
     scriviDword(L"DockOpacitaTinta", (DWORD)v.dockOpacita); scriviDword(L"DockSfocatura", (DWORD)v.dockSfocatura);
     scriviDword(L"DockSaturazione", (DWORD)v.dockSaturazione); scriviDword(L"DockBordo", (DWORD)v.dockBordo);
@@ -855,6 +857,7 @@ private:
         if (id >= 300 && id < 300 + SEZIONI) { vaiASezione(id - 300); return; }
         if (id == 120 || id == 121) valori().riduzione = id - 120;   // stile della riduzione a icona (1.3.0)
         else if (id >= 130 && id <= 132) valori().angoli = id - 130;   // angoli (1.3.0, Fase 3)
+        else if (id >= 140 && id <= 142) valori().notchDimensione = id - 140;   // dimensione del notch (issue #48)
         else if (id >= 100 && id < 100 + testi::N_LINGUE) { valori().lingua = id - 100; testi::lingua() = valori().lingua; }
         else if (id < (int)voci.size()) {
             bool& b = valori().*(voci[id].campo); b = !b;
@@ -1343,9 +1346,32 @@ private:
                 }
             }
         }
-        if (sezione == S_NOTCH)
+        if (sezione == S_NOTCH) {
+            {   // dimensione del notch (issue #48: su un 27" a 1080p era piccolo); come "Angoli", titolo sopra e tre scelte
+                const D2D1_RECT_F rn = {L, y, R, y + 86 * d};
+                riquadro(rn, false);
+                v.testo(testi::t(L"Dimensione del notch", L"Notch size"), fVoce, {rn.left + 16 * d, rn.top + 8 * d, rn.right - 16 * d, rn.top + 36 * d}, inkS);
+                const float x0 = rn.left + 16 * d, larg = rn.right - 16 * d - x0, h = 34 * d, yl = rn.top + 40 * d;
+                v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.08f * (float)e) : D2D1::ColorF(0, 0, 0, 0.06f * (float)e));
+                v.rt->FillRoundedRectangle({{x0, yl, x0 + larg, yl + h}, h / 2, h / 2}, v.pen);
+                const wchar_t* nomi[3] = {testi::t(L"Piccolo", L"Small"), testi::t(L"Normale", L"Normal"), testi::t(L"Grande", L"Large")};
+                for (int i = 0; i < 3; i++) {
+                    const D2D1_RECT_F r = {x0 + larg * i / 3 + 3 * d, yl + 3 * d, x0 + larg * (i + 1) / 3 - 3 * d, yl + h - 3 * d};
+                    zone.push_back({r, 140 + i});
+                    if (valori().notchDimensione == i) {
+                        v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.22f * (float)e) : D2D1::ColorF(1, 1, 1, 0.95f * (float)e));
+                        v.rt->FillRoundedRectangle({r, (h - 6 * d) / 2, (h - 6 * d) / 2}, v.pen);
+                    } else if (sopra == 140 + i) {
+                        v.pen->SetColor(v.scuro ? D2D1::ColorF(1, 1, 1, 0.06f) : D2D1::ColorF(0, 0, 0, 0.04f));
+                        v.rt->FillRoundedRectangle({r, (h - 6 * d) / 2, (h - 6 * d) / 2}, v.pen);
+                    }
+                    v.testo(nomi[i], fCentro, r, inkS);
+                }
+                y += 92 * d;
+            }
             riga(testi::t(L"Nel notch, sempre", L"Always in the notch"),
                  testi::t(L"Musica, timer, scaffale dei file, microfono e webcam, batteria e cuffie", L"Music, timer, file shelf, microphone and camera, battery and headphones"));
+        }
         if (sezione == S_TASTIERA) {
             riga(testi::t(L"Ctrl+Win+T", L"Ctrl+Win+T"), testi::t(L"Tiene la finestra attiva sempre in primo piano (di nuovo per toglierlo)", L"Keeps the active window always on top (again to undo)"));
             riga(testi::t(L"Maiusc+clic destro", L"Shift+right-click"), testi::t(L"Il menu di Windows, anche con il menu di FluidWin acceso", L"The Windows menu, even with the FluidWin menu on"));

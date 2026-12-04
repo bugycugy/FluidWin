@@ -909,6 +909,11 @@ public:
 
     // impostazioni: notch acceso o spento, e ora e data in fondo al dock, dopo il centro di controllo
     void impostaNotch(bool si) { notch.abilita(si); dirty = true; }   // (spento: musica e timer nella testa del dock)
+    void impostaDimensioneNotch(int k) {   // (issue #48: piccolo, normale, grande)
+        if (!notch.dimensione(k)) return;
+        dirty = true;
+        if (registro) { char s[48]; snprintf(s, sizeof(s), "notch: dimensione %d", k); scrivi(s); }
+    }
     // impostazione "Angoli": raggio del fondo (il vetro lo cambia raggio::riapplica), notch e capsule
     void impostaAngoli() { RAGGIO = raggio::vetro() * dpi; notch.aggiornaAngoli(); dirty = true; }
     // impostazione "Posizione": il dock passa su un altro bordo dello schermo (pannelli, launcher e anteprime aperti si
