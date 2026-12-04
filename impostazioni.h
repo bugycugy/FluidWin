@@ -26,6 +26,11 @@ inline constexpr ScalaCursore ICONE{32, 64, 2, 42}, DISTANZA{2, 24, 2, 6};
 struct Valori {
     bool avvio = false;           // FluidWin si apre all'accesso a Windows (sta nel registro di Windows, vedi avvioAttivo)
     bool gelatina = true;         // finestre "di gelatina" quando si trascinano
+    // contenuto vivo (Windows.Graphics.Capture) in gelatina, apertura e genio del ripristino. Spento di serie: ogni
+    // sessione di cattura lascia al processo un'immagine della finestra che Windows non libera fino all'uscita (B2
+    // dello stress test della 1.5.0, ~2 MB per una finestra 900x600, ~15 MB a schermo intero); spento, la gelatina
+    // diventa una tavola del colore della finestra col logo di FluidWin
+    bool diretta = false;
     bool genio = true;            // riduzione e ripristino animati (con il genio o con la caduta, vedi riduzione)
     int riduzione = 0;            // 0 genio (la finestra si deforma), 1 caduta nel dock (riquadro che cade dietro le icone)
     int angoli = 0;               // angoli di dock, notch, pannelli e finestre di FluidWin: 0 arrotondati, 1 poco, 2 squadrati (raggio.h)
@@ -130,6 +135,7 @@ inline void carica() {
     v.avvio = avvioAttivo();
     // cartella di FluidWin spostata: l'avvio punta al FluidWin di adesso
     if (v.avvio && comandoRegistrato() != comandoAvvio()) impostaAvvio(true);
+    v.diretta = leggiDword(L"FinestreDalVivo", 0);
     v.gelatina = leggiDword(L"Gelatina", 1); v.genio = leggiDword(L"Genio", 1); v.chiusura = leggiDword(L"Chiusura", 1);
     v.apertura = leggiDword(L"Apertura", 1); v.onda = leggiDword(L"OndaRicerca", 1);
     v.riduzione = leggiDword(L"Riduzione", 0) == 1 ? 1 : 0;
@@ -168,6 +174,7 @@ inline void carica() {
 
 inline void salva() {
     const Valori& v = valori();
+    scriviDword(L"FinestreDalVivo", v.diretta);
     scriviDword(L"Gelatina", v.gelatina); scriviDword(L"Genio", v.genio); scriviDword(L"Chiusura", v.chiusura);
     scriviDword(L"Apertura", v.apertura); scriviDword(L"OndaRicerca", v.onda); scriviDword(L"Riduzione", (DWORD)v.riduzione); scriviDword(L"Angoli", (DWORD)v.angoli);
     scriviDword(L"Volume", v.volume); scriviDword(L"AngoloPanoramica", v.angolo); scriviDword(L"WinTab", v.winTab);
@@ -527,6 +534,9 @@ private:
          L"Mouse fermo su un'icona: le sue finestre dal vivo", L"Hover an icon: its windows, live", &Valori::dockAnteprime, S_DOCK},
         {L"Finestre di gelatina", L"Jelly windows",
          L"Le finestre si deformano mentre le trascini", L"Windows wobble while you drag them", &Valori::gelatina, S_ANIMAZIONI},
+        {L"Finestre dal vivo", L"Live windows",
+         L"Dal vivo mentre le sposti. Spento: meno memoria video",
+         L"Live while you move them. Off: less video memory", &Valori::diretta, S_ANIMAZIONI},
         {L"Avvia con Windows", L"Start with Windows",
          L"FluidWin si apre da solo quando accedi", L"FluidWin opens by itself when you sign in", &Valori::avvio, S_GENERALE},
         {L"Cerca aggiornamenti", L"Check for updates",

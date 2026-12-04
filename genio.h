@@ -17,8 +17,10 @@
 #include <cstring>
 #include <vector>
 #include <algorithm>
+#include <wincodec.h>
 #include "stampa.h"
 #include "gpu.h"
+#include "fabbriche.h"
 
 namespace genio {
 
@@ -27,8 +29,36 @@ struct Immagine {
     ID3D11ShaderResourceView* srv = nullptr;
     ID3D11Texture2D* tex = nullptr;
     int w = 0, h = 0;
+    // colore principale della finestra (0..1), letto dalla foto quando nasce: la tavola della gelatina senza diretta.
+    // < 0: non letto (si usa un colore del tema)
+    float tinta[3] = {-1, -1, -1};
     void libera() { if (srv) srv->Release(); if (tex) tex->Release(); srv = nullptr; tex = nullptr; }
 };
+
+// Colore principale di una foto (BGRA, w x h): il piu' frequente, non la media (la media di una pagina bianca con del
+// testo nero e' un grigio sporco). Istogramma a 5 bit per canale su circa 40.000 pixel campionati, poi la media vera
+// dei pixel di quella casella
+inline void coloreFoto(const UINT* px, int w, int h, float out[3]) {
+    out[0] = out[1] = out[2] = -1;
+    if (!px || w <= 0 || h <= 0) return;
+    const int passo = std::max(1, (int)std::sqrt((double)w * h / 40000.0));
+    // (contatori a 32 bit: con il passo intero i campioni arrivano a ~160.000, e a 16 bit si saturavano perdendo
+    // l'ordine delle frequenze, R20261204-220029-S4)
+    std::vector<UINT> conta(32768, 0);
+    for (int y = 0; y < h; y += passo) for (int x = 0; x < w; x += passo) {
+        const UINT c = px[(size_t)y * w + x];
+        conta[((c >> 19) & 31) << 10 | ((c >> 11) & 31) << 5 | ((c >> 3) & 31)]++;
+    }
+    const UINT migliore = (UINT)(std::max_element(conta.begin(), conta.end()) - conta.begin());
+    double r = 0, g = 0, b = 0; size_t n = 0;
+    for (int y = 0; y < h; y += passo) for (int x = 0; x < w; x += passo) {
+        const UINT c = px[(size_t)y * w + x];
+        if ((((c >> 19) & 31) << 10 | ((c >> 11) & 31) << 5 | ((c >> 3) & 31)) != migliore) continue;
+        r += (c >> 16) & 0xFF; g += (c >> 8) & 0xFF; b += c & 0xFF; n++;
+    }
+    if (!n) return;
+    out[0] = (float)(r / n / 255); out[1] = (float)(g / n / 255); out[2] = (float)(b / n / 255);
+}
 
 struct Vertice { float x, y, u, v; };
 
@@ -89,16 +119,40 @@ struct Elemento {
     double finU = 1, finV = 1;
     double sfumaX = 0, sfumaY = 0;   // pixel della foto su cui sfuma il suo bordo destro/basso, se finisce prima della griglia
     int lato = 0;         // bordo della barra (del dock) per la curva del genio: 0 in basso, 1 in alto, 2 a sinistra, 3 a destra
+    // tavola (gelatina senza diretta): 0 la foto, 1 una tavola del colore tinta col logo di FluidWin incavato al centro,
+    // largo logo pixel della foto (0: senza logo). In mezzo la foto sfuma nella tavola
+    double vuoto = 0;
+    float tinta[3] = {0, 0, 0};
+    double logo = 0;
 };
 
 static const int RIGHE = 160;   // righe della griglia: piu' righe = curve piu' morbide
 
-struct Costanti { float origine[2]; float dimensione[2]; float alfa; float raggio; float texDim[2]; float ombra; float pad[3]; float estensione[2]; float sfumaBordo[2]; };
+struct Costanti { float origine[2]; float dimensione[2]; float alfa; float raggio; float texDim[2]; float ombra; float pad[3]; float estensione[2]; float sfumaBordo[2]; float tinta[4]; float logo[4]; };
 
 static const char* SHADER = R"(
-cbuffer C : register(b0) { float2 origine; float2 dimensione; float alfa; float raggio; float2 texDim; float ombra; float alza; float raggioY; float2 estensione; float2 sfumaBordo; };
+cbuffer C : register(b0) { float2 origine; float2 dimensione; float alfa; float raggio; float2 texDim; float ombra; float alza; float raggioY; float2 estensione; float2 sfumaBordo; float4 tinta; float4 logo; };
 Texture2D tex : register(t0);
+Texture2D logoTex : register(t1);   // maschera del logo di FluidWin (alfa), quadrata
 SamplerState camp : register(s0);
+// tavola della gelatina senza diretta: il colore della finestra e, al centro, il logo incavato (un po' piu' scuro,
+// con un filo d'ombra sul bordo in alto e un filo di luce su quello in basso, come inciso). Su colori molto scuri
+// "piu' scuro" non si vedrebbe: li' il logo e' un po' piu' chiaro
+float3 tavola(float2 px, float2 E) {
+    float3 t = tinta.rgb;
+    if (logo.x <= 0) return t;
+    float2 luv = (px - E * 0.5) / logo.x + 0.5;
+    if (any(luv < 0) || any(luv > 1)) return t;
+    float d = 1.2 / logo.x;   // ~1 pixel a schermo
+    float m = logoTex.Sample(camp, luv).a;
+    float su = logoTex.Sample(camp, luv - float2(0, d)).a, giu = logoTex.Sample(camp, luv + float2(0, d)).a;
+    float lum = dot(t, float3(0.299, 0.587, 0.114));
+    float3 pieno = lum > 0.16 ? t * 0.86 : t + 0.07;
+    float3 c = lerp(t, pieno, m);
+    c = lerp(c, c * 0.72, saturate(m - su) * 0.9);         // ombra in alto, dentro l'incavo
+    c = lerp(c, min(c + 0.18, 1), saturate(m - giu) * 0.7);   // luce in basso
+    return c;
+}
 struct VO { float4 pos : SV_POSITION; float2 uv : TEXCOORD0; };
 VO vs(float2 p : POSITION, float2 uv : TEXCOORD0) {
     VO o;
@@ -137,6 +191,7 @@ float4 ps(VO i) : SV_TARGET {
     // resta un taglio netto
     float2 fb = max(sfumaBordo, 0.5);
     m *= saturate((texDim.x - px.x) / fb.x + 0.5 / fb.x) * saturate((texDim.y - px.y) / fb.y + 0.5 / fb.y);
+    if (tinta.a > 0) c = lerp(c, float4(tavola(px, E), 1), tinta.a);   // (foto opaca: c.rgb e' anche premoltiplicato)
     float a = m * alfa;
     return float4(c.rgb * a, c.a * a);
 }
@@ -327,8 +382,11 @@ public:
                 bordo((size_t)y * vw + vw - 1, (size_t)y * vw + vw - 2);
             }
         }
+        float tinta[3];
+        coloreFoto(px.data(), vw, vh, tinta);   // (prima della capsula dei tasti, che non e' della finestra; ~0,2 ms)
         if (ritocco) ritocco(h, visibile, vw, vh, (unsigned int*)px.data());
         if (!creaImmagine(vw, vh, out, conMip)) return false;
+        std::copy(tinta, tinta + 3, out.tinta);
         ctx->UpdateSubresource(out.tex, 0, nullptr, px.data(), vw * 4, 0);
         if (conMip) ctx->GenerateMips(out.srv);   // rimpicciolita resta morbida, senza sfarfallio
         return true;
@@ -338,6 +396,7 @@ public:
     // (conMip = false: un livello solo, e niente rifaiMips su questa immagine)
     bool creaImmagine(int larghezza, int altezza, Immagine& out, bool conMip = true) {
         out.libera();
+        out.tinta[0] = out.tinta[1] = out.tinta[2] = -1;
         D3D11_TEXTURE2D_DESC td{}; td.Width = larghezza; td.Height = altezza; td.MipLevels = conMip ? 0 : 1; td.ArraySize = 1;
         td.Format = DXGI_FORMAT_B8G8R8A8_UNORM; td.SampleDesc.Count = 1; td.Usage = D3D11_USAGE_DEFAULT;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE | (conMip ? D3D11_BIND_RENDER_TARGET : 0);
@@ -435,6 +494,8 @@ public:
         ctx->PSSetConstantBuffers(0, 1, &cbuf);
         const float bf[4] = {0, 0, 0, 0};
         ctx->OMSetBlendState(blend, bf, 0xFFFFFFFF);
+        if (!logoProvato) { logoProvato = true; creaLogo(); }   // (una volta; se non riesce la tavola resta senza logo)
+        ctx->PSSetShaderResources(1, 1, &logoMaschera.srv);
         for (const Elemento& e : el) {
             if (!e.img || !e.img->srv || e.alfa <= 0.0) continue;
             D3D11_MAPPED_SUBRESOURCE m;
@@ -450,6 +511,9 @@ public:
                 c->pad[1] = (float)e.raggioY;
                 c->estensione[0] = (float)e.finU; c->estensione[1] = (float)e.finV;
                 c->sfumaBordo[0] = (float)e.sfumaX; c->sfumaBordo[1] = (float)e.sfumaY;
+                c->tinta[0] = e.tinta[0]; c->tinta[1] = e.tinta[1]; c->tinta[2] = e.tinta[2];
+                c->tinta[3] = e.ombra ? 0.0f : (float)std::clamp(e.vuoto, 0.0, 1.0);
+                c->logo[0] = logoMaschera.srv ? (float)e.logo : 0.0f; c->logo[1] = c->logo[2] = c->logo[3] = 0;
                 ctx->Unmap(cbuf, 0);
             }
             ctx->PSSetShaderResources(0, 1, &e.img->srv);
@@ -499,6 +563,7 @@ public:
         dst.libera();
         if (!src.tex || !creaImmagine(src.w, src.h, dst, conMip)) return false;
         ctx->CopySubresourceRegion(dst.tex, 0, 0, 0, 0, src.tex, 0, nullptr);
+        std::copy(src.tinta, src.tinta + 3, dst.tinta);
         if (conMip) ctx->GenerateMips(dst.srv);
         return true;
     }
@@ -514,6 +579,75 @@ public:
 
 private:
     bool ridotta = false;
+    Immagine logoMaschera;      // logo di FluidWin per la tavola della gelatina (bianco su trasparente, con mipmap)
+    bool logoProvato = false;
+
+    // Percorso SVG con soli comandi assoluti M L A C Z (quelli di icona.svg) -> figura di Direct2D
+    static void percorsoSvg(ID2D1GeometrySink* s, const char* p) {
+        auto num = [&p]() { while (*p == ' ' || *p == ',') p++; char* f = nullptr; const float v = std::strtof(p, &f); p = f; return v; };
+        bool aperta = false;
+        while (*p) {
+            while (*p == ' ') p++;
+            const char c = *p ? *p++ : 0;
+            if (c == 'M') { const float x = num(), y = num(); if (aperta) s->EndFigure(D2D1_FIGURE_END_CLOSED); s->BeginFigure({x, y}, D2D1_FIGURE_BEGIN_FILLED); aperta = true; }
+            else if (c == 'L') { const float x = num(), y = num(); s->AddLine({x, y}); }
+            else if (c == 'A') {
+                const float rx = num(), ry = num(), rot = num(), grande = num(), verso = num(), x = num(), y = num();
+                s->AddArc({{x, y}, {rx, ry}, rot, verso != 0 ? D2D1_SWEEP_DIRECTION_CLOCKWISE : D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE,
+                           grande != 0 ? D2D1_ARC_SIZE_LARGE : D2D1_ARC_SIZE_SMALL});
+            }
+            else if (c == 'C') { const float a = num(), b = num(), cc = num(), d = num(), e = num(), f = num(); s->AddBezier({{a, b}, {cc, d}, {e, f}}); }
+            else if (c == 'Z') { if (aperta) s->EndFigure(D2D1_FIGURE_END_CLOSED); aperta = false; }
+            else if (!c) break;
+        }
+        if (aperta) s->EndFigure(D2D1_FIGURE_END_CLOSED);
+    }
+
+    // Il logo di FluidWin (le quattro forme bianche di icona.svg, senza il quadrato blu) disegnato una volta da
+    // Direct2D in una maschera 256x256 sul processore, poi caricato con le mipmap (la tavola lo mostra a 40-150 px)
+    void creaLogo() {
+        const int L = 256;
+        IWICImagingFactory* wic = nullptr;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic))) || !wic) return;
+        IWICBitmap* bmp = nullptr; ID2D1RenderTarget* rt = nullptr; ID2D1PathGeometry* geo = nullptr; ID2D1SolidColorBrush* pen = nullptr;
+        std::vector<UINT> px((size_t)L * L, 0);
+        bool ok = SUCCEEDED(wic->CreateBitmap(L, L, GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bmp)) && bmp &&
+                  SUCCEEDED(fabbriche::d2d()->CreateWicBitmapRenderTarget(bmp, D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+                      D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED)), &rt)) && rt &&
+                  SUCCEEDED(fabbriche::d2d()->CreatePathGeometry(&geo)) && geo &&
+                  SUCCEEDED(rt->CreateSolidColorBrush(D2D1::ColorF(1, 1, 1, 1), &pen)) && pen;
+        if (ok) {
+            ID2D1GeometrySink* s = nullptr;
+            ok = SUCCEEDED(geo->Open(&s)) && s;
+            if (ok) {
+                s->SetFillMode(D2D1_FILL_MODE_WINDING);
+                percorsoSvg(s, "M 59 50 L 74 50 A 7 7 0 0 1 81 57 A 6 6 0 0 0 87 63 L 108 63 A 8 8 0 0 1 116 71 L 116 96 A 8 8 0 0 1 108 104 L 72 104 A 8 8 0 0 1 64 96 L 64 87 A 6 6 0 0 0 58 81 L 59 81 A 7 7 0 0 1 52 74 L 52 57 A 7 7 0 0 1 59 50 Z");
+                percorsoSvg(s, "M 118 56 A 3 3 0 0 1 118 50 L 210 50 A 3 3 0 0 1 210 56 A 7 7 0 0 0 203 63 L 203 90 A 14 14 0 0 1 189 104 L 139 104 A 14 14 0 0 1 125 90 L 125 63 A 7 7 0 0 0 118 56 Z");
+                percorsoSvg(s, "M 122 112 L 152 112 A 8 8 0 0 1 160 120 L 160 126 C 160 150 180 162 204 162 L 208 162 A 8 8 0 0 1 216 170 L 216 214 A 8 8 0 0 1 208 222 L 184 222 A 8 8 0 0 1 176 214 L 176 200 C 176 180 160 170 136 170 L 122 170 A 8 8 0 0 1 114 162 L 114 120 A 8 8 0 0 1 122 112 Z");
+                ok = SUCCEEDED(s->Close());
+                s->Release();
+            }
+        }
+        if (ok) {
+            // forme dell'SVG (gruppo spostato di -6,-8) tra x 46..210 e y 42..214: centrate nella maschera, con un
+            // margine di 8 pixel (le mipmap non mangiano i bordi)
+            const float sc = (L - 16) / 172.0f;
+            rt->BeginDraw();
+            rt->Clear(D2D1::ColorF(0, 0, 0, 0));
+            rt->SetTransform(D2D1::Matrix3x2F::Translation(-6 - 128, -8 - 128) * D2D1::Matrix3x2F::Scale(sc, sc) * D2D1::Matrix3x2F::Translation(L / 2.0f, L / 2.0f));
+            rt->FillGeometry(geo, pen);
+            rt->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(62, 112, 106, 204), 12, 12), pen);   // il dock
+            ok = SUCCEEDED(rt->EndDraw()) && SUCCEEDED(bmp->CopyPixels(nullptr, L * 4, (UINT)(px.size() * 4), (BYTE*)px.data()));
+        }
+        if (pen) pen->Release();
+        if (geo) geo->Release();
+        if (rt) rt->Release();
+        if (bmp) bmp->Release();
+        wic->Release();
+        if (!ok || !creaImmagine(L, L, logoMaschera, true)) { logoMaschera.libera(); return; }
+        ctx->UpdateSubresource(logoMaschera.tex, 0, nullptr, px.data(), L * 4, 0);
+        ctx->GenerateMips(logoMaschera.srv);
+    }
 
     void posizionaSopra(UINT bandiere) {
         if (sotto && !IsWindow(sotto)) sotto = nullptr;

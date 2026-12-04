@@ -1208,6 +1208,10 @@ struct Gelatina {
     genio::Immagine viva;
     bool vivaPronta = false;      // e' arrivata almeno un'immagine viva: si disegna 'viva' invece di 'foto'
     int immaginiVive = 0;
+    // senza diretta: 0 la foto, 1 la tavola del colore della finestra col logo. Sale appena la si sposta (la foto
+    // ferma di un video stona) e resta piena fino alla fine: al rilascio ricompare sotto la finestra vera e la tavola
+    // sfuma via con la foto (fasi 2 e 3)
+    double vuoto = 0;
 };
 static std::list<Gelatina> gGelatine;
 
@@ -1221,6 +1225,9 @@ static Gelatina* gelatinaDi(HWND h) {
 // Se non si puo' (Windows vecchio, finestra protetta, misure diverse) resta la foto
 static void avviaViva(Gelatina& g) {
     if (g.cattura) return;   // in avvio o gia' attiva
+    // "Finestre dal vivo" spento (di serie): niente cattura, la gelatina diventa una tavola (vedi passoGelatine).
+    // Ogni sessione di cattura lascia al processo un'immagine della finestra che Windows non libera (B2)
+    if (!impostazioni::valori().diretta) return;
     // finestre che chiedono di non essere catturate (password manager, app protette): si rispetta, resta la foto
     DWORD aff = WDA_NONE;
     if (GetWindowDisplayAffinity(g.hwnd, &aff) && aff != WDA_NONE) { logf("gelatina %p: finestra protetta, niente contenuto vivo", g.hwnd); return; }
@@ -1317,7 +1324,10 @@ static void suInizioSpostamento(HWND h) {
         g->u0 = std::clamp((pt.x - v.left) / (double)std::max(1L, v.right - v.left), 0.0, 1.0);
         g->v0 = std::clamp((pt.y - v.top) / (double)std::max(1L, v.bottom - v.top), 0.0, 1.0);
         g->lasciata = false;
-        if (g->fase >= 2) { g->rinascondi = true; g->fotogrammi = 0; }   // la foto torna a schermo, poi sparisce la finestra
+        // la foto torna a schermo, poi sparisce la finestra. Senza diretta la tavola riparte dalla foto e risfuma: era gia'
+        // ricomparsa la finestra vera, e la tavola piena tornava sopra di colpo (segnalato dall'utente: "la dissolvenza
+        // iniziale non c'e'", riprendendo la finestra entro un secondo dal rilascio)
+        if (g->fase >= 2) { g->rinascondi = true; g->fotogrammi = 0; g->vuoto = 0; }
         g->fase = 0;
         avviaViva(*g);   // si era fermato quando era ricomparsa la finestra vera
         logf("gelatina ripresa %p", h);
@@ -1749,7 +1759,9 @@ static void passoGelatine(double t, std::vector<genio::Elemento>& elementi) {
             if (g.nascosta) alfaFinestra(g.hwnd, (BYTE)std::max<long>(ALFA_INVISIBILE, std::lround(k * 255)));   // (mai 0: R20261114-022427-S7)
             if (k >= 1.0) { g.fase = 3; g.tFase = t; }
         } else if (!finita && g.fase == 3) {
-            const double k = morbido((t - g.tFase) / (DISSOLVENZA_MINI * 2));
+            // (la tavola e' molto diversa dalla finestra: sfuma in 0,25 s, che si veda la finestra riempirsi; la foto
+            // quasi uguale in 0,1 s)
+            const double k = morbido((t - g.tFase) / (g.vuoto > 0 ? 0.25 : DISSOLVENZA_MINI * 2));
             alfaFoto = 1.0 - k;
             if (k >= 1.0) { g.fase = 4; g.tFase = t; }
         } else if (!finita && g.fase == 4) {
@@ -1784,8 +1796,19 @@ static void passoGelatine(double t, std::vector<genio::Elemento>& elementi) {
                 const double u = (double)ci / (GEL_C - 1) + sx * M / fw, vv = (double)ri / (GEL_R - 1) + sy * M / fh;
                 g.ombra[r * OC + c] = {(float)(g.x[k] + sx * M), (float)(g.y[k] + sy * M), (float)u, (float)vv};
             }
+            // "Finestre dal vivo" spento a gelatina in corso: si torna alla foto (poi la tavola). Prima restava l'ultima
+            // immagine viva, ferma, e la tavola non partiva (R20261204-220029-S3)
+            if (!impostazioni::valori().diretta && (g.cattura || g.vivaPronta)) {
+                logf("gelatina %p: finestre dal vivo spente a gelatina in corso, torna la foto", g.hwnd);
+                fermaViva(g); g.vivaPronta = false; g.viva.libera();
+            }
             if (g.fase <= 1) aggiornaViva(g);   // trascinata o in assestamento: la finestra com'e' adesso
             const genio::Immagine* img = g.vivaPronta ? &g.viva : &g.foto;
+            // senza contenuto vivo la foto sfuma nella tavola in 0,2 s dall'inizio del movimento
+            // (con la diretta accesa ma non disponibile, finestre protette o a misura fissa, resta la foto come prima)
+            // (solo in movimento, fasi 0-1: in fase 2-3 la durata della dissolvenza finale dipende da vuoto, e farlo
+            // salire a meta' la cambiava facendo risalire l'opacita', R20261204-222117-S1)
+            if (!impostazioni::valori().diretta && !g.vivaPronta && g.fase <= 1) g.vuoto = std::min(1.0, g.vuoto + dt / 0.2);
             if (alfaFoto > 0) {
                 genio::Elemento o{img, v, v, 0, alfaFoto * alfaOmbra};   // l'ombra vera torna con la finestra
                 o.maglia = g.ombra.data(); o.colonne = OC; o.righe = OR; o.ombra = true; o.alza = morbido(g.alza);
@@ -1793,6 +1816,15 @@ static void passoGelatine(double t, std::vector<genio::Elemento>& elementi) {
                 elementi.push_back(o);
                 genio::Elemento e{img, v, v, 0, alfaFoto};
                 e.maglia = g.maglia.data(); e.colonne = GEL_C; e.righe = GEL_R; e.raggio = o.raggio;
+                if (g.vuoto > 0) {
+                    e.vuoto = morbido(g.vuoto);
+                    if (img->tinta[0] >= 0) std::copy(img->tinta, img->tinta + 3, e.tinta);
+                    else { const float c = vetro::temaScuro() ? 0.13f : 0.95f; e.tinta[0] = e.tinta[1] = e.tinta[2] = c; }   // (colore non letto: quello del tema)
+                    // logo: un sesto del lato corto, fra 40 e 120 punti dello schermo della finestra (mai oltre meta'
+                    // del lato corto, nelle finestre piccolissime)
+                    const double s = scalaFinestra(g.hwnd), corto = std::min<double>(g.foto.w, g.foto.h);
+                    e.logo = std::min(std::clamp(corto / 6.0, 40 * s, 120 * s), corto * 0.5);
+                }
                 elementi.push_back(e);
             }
         }
@@ -1905,6 +1937,8 @@ static bool fotoSchermo(const RECT& r, genio::Immagine& out) {
 
 static void preparaAperturaComposta(HWND h) {
     if (gApertureComposte.count(h)) return;
+    // (la sua immagine viene solo dalla cattura: con "Finestre dal vivo" spento compare senza animazione, B2)
+    if (!impostazioni::valori().diretta) { logf("apertura composta %p: finestre dal vivo spente, niente animazione", h); return; }
     if (IsWindowVisible(h)) { logf("apertura composta %p: gia' visibile alla creazione", h); return; }
     MONITORINFO monitor{}; monitor.cbSize = sizeof(monitor);
     if (!GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &monitor)) return;
@@ -1937,7 +1971,7 @@ static void passoApertureComposte(double t, std::vector<genio::Elemento>& elemen
         InfoFinestra i;
         RECT area{};
         const RECT& monitor = a.sfondo->monitor;
-        if (!impostazioni::valori().apertura || !IsWindow(h)) {
+        if (!impostazioni::valori().apertura || !impostazioni::valori().diretta || !IsWindow(h)) {
             it = gApertureComposte.erase(it); continue;
         }
         // Si anima la parte sul monitor: una finestra puo' sporgere di qualche pixel al primo avvio.
@@ -3521,8 +3555,11 @@ static void suRipristina(HWND h) {
         n.hwnd = h; n.tipo = Tipo::Ripristina; n.genio = true;
         n.da = i->visibile; n.a = ic; n.pGenio = pDa;
         n.t0 = n.tFase = tempoProssimoFotogramma() - inversaRipristino(pDa) * DURATA_GENIO_RIPRISTINA;
-        n.catturaGenio = std::make_shared<viva::Cattura>();
-        viva::avviaInSottofondo(n.catturaGenio, gGenio.dispositivo(), h);
+        // (la foto si aggiorna in volo dalla cattura solo con "Finestre dal vivo": ogni cattura costa memoria, B2)
+        if (impostazioni::valori().diretta) {
+            n.catturaGenio = std::make_shared<viva::Cattura>();
+            viva::avviaInSottofondo(n.catturaGenio, gGenio.dispositivo(), h);
+        }
         gAnim.push_back(n);
         alfaFinestra(h, ALFA_INVISIBILE);   // (ridotta era ad alfa 0: ora e' al suo posto, deve ricevere i clic)
         logf("ripristino genio %p da p=%.2f", h, pDa);
@@ -4320,6 +4357,7 @@ static std::wstring diagnostica() {
     riga(L"Angoli: impostazione %d (0 tondi, 1 poco, 2 squadrati), Windhawk %d px", raggio::stile(), raggio::windhawk());
     riga(L"Giochi riconosciuti: %zu", giochiNoti().size());
     const impostazioni::Valori& v = impostazioni::valori();
+    riga(L"Finestre dal vivo (Windows.Graphics.Capture): %d", v.diretta);
     riga(L"Impostazioni: gelatina %d, genio %d, apertura %d, chiusura %d, onda %d, notifiche %d, volume %d, tasto Win %d, Alt+Tab (panoramica) %d, Win+Tab (ricerca) %d, angolo %d, tasto destro %d, notch %d (dimensione %d: 0 piccolo, 1 normale, 2 grande), ora nel dock %d",
          v.gelatina, v.genio, v.apertura, v.chiusura, v.onda, v.banner, v.volume, v.tastoWin, v.winTab, v.winS, v.angolo, v.menuDestro, v.notch, v.notchDimensione, v.oraDock);
     riga(L"Dock: a scomparsa %d, opacità %d%%, finestre ingrandite sopra %d, icone %d px, distanza %d px, colore %06lx%ls, altri schermi %d, lato %d (0 basso, 1 alto, 2 sinistra, 3 destra)", v.dockAuto, v.dockOpacita, v.dockSpazio,
@@ -4503,6 +4541,7 @@ static void suAggiorna(WPARAM w, LPARAM l) {
     else if (w == 4) { std::wstring e; { std::lock_guard<std::mutex> g(gAggLock); e = gAggErrore; } gAggAvviso.errore(e); }
 }
 
+static void controllaGuardiano();   // (piu' sotto, con il guardiano)
 static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
     // Explorer riavviato (o andato in crash): la sua area di notifica e' nuova e vuota, l'icona di FluidWin va rimessa
     static const UINT WM_BARRA_CREATA = RegisterWindowMessageW(L"TaskbarCreated");
@@ -4569,6 +4608,15 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_APP + 62: if (gLog && gDockOk) { gDock.impostaNotch(w != 0); logf("prova: notch %s", w ? "acceso" : "spento"); } return 0;
         case WM_APP + 64: if (gLog && gDockOk) { const std::wstring a = gDock.ilNotch().musicaOra().aumid; logf("prova: clic sulla musica (%ls)", a.c_str()); gDock.apriAppMusica(a); } return 0;
         case WM_APP + 63: if (gLog) { comodita::nonDisturbare(w ? comodita::SEMPRE : 0); comodita::tieniSveglio(l ? comodita::SEMPRE : 0); logf("prova: non disturbare %d, tieni sveglio %d", (int)(w != 0), (int)(l != 0)); } return 0;
+#ifdef FLUIDWIN_D3D_DEBUG
+        // (solo build di debug) oggetti vivi della device D3D11 condivisa: riassunto nel registro, elenco in %TEMP%\fluidwin_d3d_<w>.txt
+        case WM_APP + 71: {
+            wchar_t f[MAX_PATH]; GetTempPathW(MAX_PATH, f);
+            wchar_t nome[40]; swprintf(nome, 40, L"fluidwin_d3d_%u.txt", (unsigned)w); wcscat_s(f, nome);
+            logf("d3d vivi %u: %s", (unsigned)w, gpu::oggettiVivi(f).c_str());
+            return 0;
+        }
+#endif
         case WM_APP + 15: logf("gancio del mouse: %s (errore %lu)", w ? "messo" : "NON messo", (unsigned long)l); return 0;
         case WM_TASTO_DESTRO: {
             // un menu e' gia' aperto (questo clic arriva dal suo ciclo dei messaggi): si chiude, e il clic si rimanda a
@@ -4719,6 +4767,7 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
                 }
             }
             controllaPrimoPiano();
+            controllaGuardiano();
             std::erase_if(gApertureComposte, [](const auto& p) { return p.second.apparsa < 0 && ora() - p.second.sfondo->t > 3.0; });
             if (gDockOk) {
                 rinascondiBarreWindows();
@@ -4875,34 +4924,87 @@ static bool avviaConManiglie(const wchar_t* argomento, DWORD pid, HANDLE proc, H
 // restavano com'erano fino al prossimo avvio (provato con taskkill /T). Lo avvia un processo intermedio
 // (--lancia-guardiano) che finisce subito: il guardiano resta senza genitore vivo, fuori dall'albero. L'intermedio
 // eredita le due maniglie e le passa al guardiano; esce con 1 se lo ha creato, 0 se non c'e' riuscito
+// Esce col PID del guardiano (i PID sono multipli di 4: mai 0 ne' 1), cosi' FluidWin lo puo' tenere d'occhio (vedi
+// controllaGuardiano); 0 se non l'ha creato
 static int lanciaGuardiano(DWORD pid, HANDLE proc, HANDLE ferma) {   // il processo intermedio
     PROCESS_INFORMATION pi;
+#ifdef FLUIDWIN_PROVE
+    // (solo build di debug: FLUIDWIN_PROVA_GUARDIANO=lento, intermedio che ci mette 7 s; =nessuno, nessun guardiano)
+    { wchar_t p[16] = L""; GetEnvironmentVariableW(L"FLUIDWIN_PROVA_GUARDIANO", p, 16);
+      if (!wcscmp(p, L"lento")) Sleep(7000);
+      if (!wcscmp(p, L"nessuno")) ExitProcess(0); }
+#endif
     if (!avviaConManiglie(L"--guardiano", pid, proc, ferma, pi)) ExitProcess(0);
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
-    ExitProcess(1);
+    ExitProcess(pi.dwProcessId > 1 ? pi.dwProcessId : 1);
     return 0;
 }
 
-static void avviaGuardiano() {
+// il guardiano in vita (solo SYNCHRONIZE): se finisce mentre FluidWin lavora, se ne avvia un altro (controllaGuardiano)
+static HANDLE gGuardiano = nullptr;
+static HANDLE gIntermedio = nullptr;    // intermedio ancora in corso dopo 5 s: esito da leggere (vedi avviaGuardiano)
+static bool gGuardianoManca = false;    // nessun guardiano accertato: controllaGuardiano riprova
+
+// Esito dell'intermedio (`--lancia-guardiano`): 0 guardiano non creato; 1 creato, PID non detto (non si puo' tenere
+// d'occhio); altrimenti il suo PID, aperto subito mentre aspetta FluidWin (non puo' essere gia' passato a un altro
+// processo; se non si apre, il guardiano e' gia' finito). Codici di un intermedio caduto (eccezioni, bit alto acceso):
+// esito incerto, non se ne avvia un altro
+static void esitoIntermedio(DWORD esito) {
+    gGuardianoManca = esito == 0;
+    if (esito > 1 && esito < 0x80000000u) {
+        gGuardiano = OpenProcess(SYNCHRONIZE, FALSE, esito);
+        if (!gGuardiano) gGuardianoManca = true;
+    }
+}
+
+// Ripiego: guardiano figlio diretto, come prima (meglio un guardiano nell'albero che nessuno). Anche quando un
+// intermedio letto dopo (gIntermedio) dice 0. Non riuscito: il controllo riprova (prima un primo avvio non riuscito
+// non si ritentava mai, R20261204-220029-S1)
+static void guardianoFiglio() {
+    logf("guardiano: processo intermedio non riuscito, avviato come figlio");
+#ifdef FLUIDWIN_PROVE
+    // (solo build di debug: con =nessuno fallisce anche il ripiego, la prima volta: primo avvio senza guardiano)
+    static int provaRipiego = 0;
+    { wchar_t p[16] = L""; GetEnvironmentVariableW(L"FLUIDWIN_PROVA_GUARDIANO", p, 16);
+      if (!wcscmp(p, L"nessuno") && provaRipiego++ == 0) { gGuardianoManca = true; logf("guardiano: non avviato (prova)"); return; } }
+#endif
+    PROCESS_INFORMATION pi;
+    gGuardianoManca = false;
+    if (avviaConManiglie(L"--guardiano", GetCurrentProcessId(), gIoPerGuardiano, gFermaGuardiano, pi)) { CloseHandle(pi.hThread); gGuardiano = pi.hProcess; }
+    else { gGuardianoManca = true; logf("guardiano: non avviato (%lu)", GetLastError()); }
+}
+
+static void avviaGuardiano(DWORD attesa = 5000) {   // attesa: quanto aspettare l'intermedio (0 alla rinascita: non si ferma il thread principale)
     SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};   // ereditabile
-    gFermaGuardiano = CreateEventW(&sa, TRUE, FALSE, nullptr);   // (manuale: resta acceso per tutti i guardiani)
-    if (!DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &gIoPerGuardiano, SYNCHRONIZE, TRUE, 0)) gIoPerGuardiano = nullptr;
+    // (una volta sola: un guardiano avviato di nuovo riceve le stesse maniglie, e il segnale di un riavvio voluto, che
+    // resta acceso, li ferma tutti)
+    if (!gFermaGuardiano) gFermaGuardiano = CreateEventW(&sa, TRUE, FALSE, nullptr);   // (manuale: resta acceso per tutti i guardiani)
+    if (!gIoPerGuardiano && !DuplicateHandle(GetCurrentProcess(), GetCurrentProcess(), GetCurrentProcess(), &gIoPerGuardiano, SYNCHRONIZE, TRUE, 0)) gIoPerGuardiano = nullptr;
     if (!gFermaGuardiano || !gIoPerGuardiano) logf("guardiano: maniglie non create (%lu), ripiego sul PID", GetLastError());
+    gGuardianoManca = false;
     PROCESS_INFORMATION pi;
     if (gFermaGuardiano && gIoPerGuardiano && avviaConManiglie(L"--lancia-guardiano", GetCurrentProcessId(), gIoPerGuardiano, gFermaGuardiano, pi)) {
         CloseHandle(pi.hThread);
+        // Intermedio lento (oltre 5 s): il guardiano puo' ancora nascere. La sua maniglia resta (gIntermedio) e il
+        // controllo ne legge l'esito quando finisce; intanto non se ne avvia un altro (due guardiani insieme
+        // rimetterebbero a posto le stesse finestre; prima la maniglia si chiudeva e 10 s dopo ne partiva un secondo,
+        // R20261204-220029-S2). Il segnale, ereditato, ferma comunque in un riavvio anche uno che parte in ritardo
+        if (WaitForSingleObject(pi.hProcess, attesa) != WAIT_OBJECT_0) {
+            gIntermedio = pi.hProcess;
+            logf("guardiano: processo intermedio non concluso dopo %lu ms, se ne guarda l'esito dopo", attesa);
+            return;
+        }
         DWORD esito = 0;
-        const bool finito = WaitForSingleObject(pi.hProcess, 5000) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &esito);
+        GetExitCodeProcess(pi.hProcess, &esito);
         CloseHandle(pi.hProcess);
-        if (finito && esito == 1) { logf("guardiano avviato fuori dall'albero dei processi"); return; }
-        // Un secondo guardiano solo se l'intermedio dice di non averlo creato (0). Lento, o caduto con un altro codice:
-        // il guardiano puo' esserci gia', e non se ne avvia un altro (due insieme rimetterebbero a posto le stesse
-        // finestre); il segnale, ereditato, ferma comunque in un riavvio anche uno che parte in ritardo
-        if (!finito || esito != 0) { logf("guardiano: processo intermedio non concluso (%s, codice %lu), guardiano non confermato", finito ? "finito" : "dopo 5 s", esito); return; }
+        if (esito >= 1) {
+            esitoIntermedio(esito);
+            logf("guardiano avviato fuori dall'albero dei processi (pid %lu%s)", esito > 1 ? esito : 0, gGuardiano ? ", tenuto d'occhio" : "");
+            return;
+        }
+        // (0: l'intermedio dice di non averlo creato: il ripiego qui sotto)
     }
-    // ripiego: figlio diretto, come prima (meglio un guardiano nell'albero che nessuno)
-    logf("guardiano: processo intermedio non riuscito, avviato come figlio");
-    if (avviaConManiglie(L"--guardiano", GetCurrentProcessId(), gIoPerGuardiano, gFermaGuardiano, pi)) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); }
+    guardianoFiglio();
 }
 
 // Riavvio di FluidWin (la GPU e' stata persa: dock e genio non si possono piu' disegnare). Parte un FluidWin nuovo,
@@ -4927,6 +5029,36 @@ static void riavvia(const char* perche) {
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
     // (il segnale ai guardiani parte alla fine dell'uscita, a Windows rimesso a posto: vedi wWinMain)
     PostQuitMessage(0);
+}
+
+// Guardiano finito mentre FluidWin lavora (ucciso da Gestione attivita', da un antivirus...): senza, un FluidWin
+// terminato di colpo dopo restava senza nessuno che rimettesse a posto barra, finestre e Snap (stress test della 1.5.0:
+// guardiano ucciso, 0 guardiani dopo 15 s). Se ne avvia un altro, al massimo uno ogni 10 s. Non in un riavvio voluto
+// (il guardiano finisce apposta, col segnale) ne' mentre Windows si spegne o chiude la sessione (li chiude tutti)
+static void controllaGuardiano() {
+    if (gRiavvio || GetSystemMetrics(SM_SHUTTINGDOWN)) return;
+    if (gIntermedio) {   // intermedio lento: finche' non finisce, nessun guardiano nuovo
+        if (WaitForSingleObject(gIntermedio, 0) != WAIT_OBJECT_0) return;
+        DWORD esito = 0; GetExitCodeProcess(gIntermedio, &esito);
+        CloseHandle(gIntermedio); gIntermedio = nullptr;
+        esitoIntermedio(esito);
+        logf("guardiano: l'intermedio lento ha finito (codice %lu)%s", esito, gGuardiano ? ", guardiano tenuto d'occhio" : (gGuardianoManca ? ", guardiano assente" : ""));
+        if (esito == 0) guardianoFiglio();   // (non l'ha creato: il ripiego subito, come nell'avvio)
+    }
+    if (gGuardiano) {
+        if (WaitForSingleObject(gGuardiano, 0) != WAIT_OBJECT_0) return;
+        DWORD codice = 0; GetExitCodeProcess(gGuardiano, &codice);
+        CloseHandle(gGuardiano); gGuardiano = nullptr;
+        logf("guardiano finito (codice %lu) mentre FluidWin lavora: se ne avvia un altro", codice);
+        gGuardianoManca = true;
+    }
+    if (!gGuardianoManca) return;
+    static ULONGLONG prossimo = 0;
+    const ULONGLONG t = GetTickCount64();
+    if (t < prossimo) return;
+    prossimo = t + 10000;
+    avviaGuardiano(0);
+    if (gGuardianoManca) logf("guardiano non rimesso: si riprova fra 10 s");
 }
 
 static LONG WINAPI suCrash(EXCEPTION_POINTERS*) { ripristinaTutte(); return EXCEPTION_CONTINUE_SEARCH; }
