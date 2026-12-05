@@ -5111,6 +5111,38 @@ static LONG WINAPI suCrash(EXCEPTION_POINTERS*) { ripristinaTutte(); return EXCE
 static bool overlayDaSvuotare() { return gGenioOk && gGenio.visibile; }
 static bool daDisegnare() { return !gAnim.empty() || !gGelatine.empty() || !gAperture.empty() || apertureComposteAttive() || chiusureAttive() || copertureAttive() || cambioDesktopAttivo() || overlayDaSvuotare() || (gDockOk && gDock.serveFotogramma()); }
 
+// DwmFlush aspetta la prossima composizione solo se DWM ha qualcosa da comporre: con l'overlay nascosto e niente che
+// cambia a schermo (il secondo finale della gelatina, fase 4, in cui la finestra resta pronta per una nuova presa) torna
+// subito, e il ciclo girava a vuoto con un core al 100% (misurato: ~1 s di CPU a ogni trascinamento, qui e sul
+// portatile di un amico). Tornato in meno di 1 ms, si aspetta col timer il prossimo vblank previsto
+static void aspettaComposizione() {
+    static HANDLE timer = [] {
+        HANDLE t = CreateWaitableTimerExW(nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+        return t ? t : CreateWaitableTimerW(nullptr, FALSE, nullptr);   // Windows vecchio: timer normale
+    }();
+    static double ultimoVuoto = -1;
+    // la scadenza e' il primo vblank dopo l'inizio della chiamata, calcolata prima: se DwmFlush ha davvero aspettato
+    // una composizione, anche breve (iniziata mezzo millisecondo prima), la scadenza e' gia' passata e non si aspetta
+    // il vblank dopo, che farebbe saltare un fotogramma (R20261205-194511-S1)
+    const double t0 = ora();
+    double scadenza = t0 + 1.0 / 60;
+    DWM_TIMING_INFO ti{}; ti.cbSize = sizeof(ti);
+    if (SUCCEEDED(DwmGetCompositionTimingInfo(nullptr, &ti)) && ti.qpcRefreshPeriod) {
+        const double periodo = ti.qpcRefreshPeriod / gFreq;
+        double vb = ti.qpcVBlank / gFreq;
+        while (vb <= t0) vb += periodo;
+        scadenza = vb;
+    }
+    if (SUCCEEDED(DwmFlush()) && ora() - t0 > 0.001) return;
+    const double attesa = std::min(scadenza - ora(), 0.05);
+    if (attesa <= 0.0005) return;
+    if (t0 - ultimoVuoto > 1.0) logf("fotogramma senza composizione: attesa a tempo (%.1f ms)", attesa * 1000);   // (una riga per gruppo)
+    ultimoVuoto = t0;
+    LARGE_INTEGER scad; scad.QuadPart = -(LONGLONG)(attesa * 1e7);
+    if (timer && SetWaitableTimer(timer, &scad, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(timer, 100);
+    else Sleep((DWORD)(attesa * 1000) + 1);
+}
+
 static void unFotogramma() {
     gBattito = GetTickCount64();
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
@@ -5120,7 +5152,7 @@ static void unFotogramma() {
     // altrimenti DwmFlush
     bool atteso = gGenio.visibile && !gGenio.perso;
     if (gDockOk && gDock.serveFotogramma()) { gDock.disegna(t, !atteso); atteso = true; }
-    if (!atteso) DwmFlush();
+    if (!atteso) aspettaComposizione();
     if (!daDisegnare()) SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
     // GPU persa (driver aggiornato o riavviato): dock e genio non si disegnano piu', FluidWin si riavvia
     if ((gGenioOk && gGenio.perso) || (gDockOk && gDock.perso)) riavvia("la GPU e' stata persa");
