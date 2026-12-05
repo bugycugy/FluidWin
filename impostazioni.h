@@ -662,6 +662,11 @@ private:
     unsigned sfondoRichiesta = 0;   // numero dell'ultima scelta (vedi scegliSfondo)
     bool sfondoErrore = false;
     bool provataMini[sfondi::N + 1] = {};      // miniatura gia' provata (anche senza riuscirci)
+    // Misura delle caselle e render target per cui sono state fatte le miniature. Le impostazioni hanno due
+    // impaginazioni (finestra e pannello del centro di controllo, con caselle piu' grandi, che cambiano col pannello) e
+    // il pannello disegna col contesto del dock: una miniatura fatta per l'altra misura si disegnava a misura sua,
+    // piccola nell'angolo in alto a sinistra con i bordi allungati nel resto (segnalato dall'utente con una foto)
+    UINT miniW = 0, miniH = 0; ID2D1RenderTarget* miniRt = nullptr;
     bool tuoTinta = false; DWORD coloreTuo = 0;   // il tuo sfondo e' una tinta unita: il suo colore
     void liberaSfondi() { for (auto*& b : miniSfondi) if (b) { b->Release(); b = nullptr; } for (bool& p : provataMini) p = false; }
     // sceglie lo sfondo i (-1 il tuo); lo mette un thread (sfondi::scegli), la risposta arriva con WM_SFONDO_FATTO.
@@ -1159,9 +1164,12 @@ private:
             }
             {   // sfondo (1.3.0, Fase 3): il tuo e i tre di FluidWin, in fila; un clic lo mette (sfondi.h)
                 if (sfondoAttuale == -2) sfondoAttuale = sfondi::attualeNostro();
-                if (giroSfondi != v.giroRt) { liberaSfondi(); giroSfondi = v.giroRt; }
                 const int n = sfondi::N + 1;
                 const float gap = 12 * d, x0 = L + 16 * d, larg = (R - L - 32 * d - gap * (n - 1)) / n, alto = std::round(larg * 9 / 16);
+                // miniature rifatte se cambia il render target o la misura delle caselle (vedi miniW)
+                if (giroSfondi != v.giroRt || miniRt != v.rt || miniW != (UINT)std::lround(larg) || miniH != (UINT)std::lround(alto)) {
+                    liberaSfondi(); giroSfondi = v.giroRt; miniRt = v.rt; miniW = (UINT)std::lround(larg); miniH = (UINT)std::lround(alto);
+                }
                 const D2D1_RECT_F rs = {L, y, R, y + (44 + 30) * d + alto};
                 riquadro(rs, false);
                 v.testo(testi::t(L"Sfondo", L"Wallpaper"), fVoce, {rs.left + 16 * d, rs.top + 8 * d, rs.left + 200 * d, rs.top + 38 * d}, inkS);
@@ -1187,7 +1195,11 @@ private:
                     if (miniSfondi[k]) {
                         ID2D1BitmapBrush* bb = nullptr;
                         if (SUCCEEDED(v.rt->CreateBitmapBrush(miniSfondi[k], &bb)) && bb) {
-                            bb->SetTransform(D2D1::Matrix3x2F::Translation(c.left, c.top));
+                            // (sempre alla misura della casella, anche se la bitmap ne ha un'altra per un attimo)
+                            const D2D1_SIZE_U px = miniSfondi[k]->GetPixelSize(); float dx = 96, dy = 96; miniSfondi[k]->GetDpi(&dx, &dy);
+                            const float bw = px.width * 96.0f / dx, bh = px.height * 96.0f / dy;
+                            bb->SetTransform(D2D1::Matrix3x2F::Scale(bw > 0 ? (c.right - c.left) / bw : 1.0f, bh > 0 ? (c.bottom - c.top) / bh : 1.0f) *
+                                             D2D1::Matrix3x2F::Translation(c.left, c.top));
                             bb->SetOpacity(ea);
                             v.rt->FillRoundedRectangle({c, rr, rr}, bb);
                             bb->Release();
