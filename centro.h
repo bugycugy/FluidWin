@@ -526,8 +526,13 @@ inline auto Motore::renderPannello() -> bool {
         if (x >= 1) { tVista = -1; vistaPrima = P_NESSUNO; } else pAnimazione = true;
     }
 
-    const bool scuro = temaScuro();
-    const D2D1_COLOR_F ink = scuro ? D2D1::ColorF(1, 1, 1, 0.92f) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.88f);
+    // Nel vetro del dock: chiaro o scuro come il vetro (vetroScuro: anche col colore del dock scelto a mano), sfumando al
+    // cambio di tema; col vetro suo (aperto da fuori): come il tema, che e' quello del suo vetro di Windows
+    const double kv = centroDalDock ? kScuroVetro() : (temaScuro() ? 1.0 : 0.0);
+    const bool scuro = kv > 0.5;
+    auto inchiostro = [](bool s) { return s ? D2D1::ColorF(1, 1, 1, 0.92f) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.88f); };
+    const D2D1_COLOR_F ink = inchiostro(scuro);
+    if (kv > 0 && kv < 1) pAnimazione = true;
     dc->SetTarget(bersaglioP);
     dc->BeginDraw();
     dc->Clear(D2D1::ColorF(0, 0, 0, 0));
@@ -542,6 +547,18 @@ inline auto Motore::renderPannello() -> bool {
             dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
                           D2D1::IdentityMatrix(), opImp * opImp * (3.0f - 2.0f * opImp)), nullptr);
             dipingiImpostazioni(dc, pennello, coloreAuto ? scuro : fondoScuro);
+            dc->PopLayer();
+        }
+    }
+    else if (tVista < 0 && kv > 0 && kv < 1) {
+        // cambio di tema: la vista coi colori di prima sfuma in quella coi colori nuovi, insieme al vetro (prima un taglio
+        // netto). Gli elementi cliccabili si aggiungono due volte, uguali: per 0,35 s non cambia niente
+        const float s = (float)(kv * kv * (3 - 2 * kv));
+        for (int i = 0; i < 2; i++) {
+            const float a = i ? s : 1 - s;
+            if (a < 0.01f) continue;
+            dc->PushLayer(D2D1::LayerParameters1(D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1::IdentityMatrix(), a), nullptr);
+            disegnaVista(pannelloTipo, PH, i == 1, inchiostro(i == 1), D2D1::Matrix3x2F::Identity());
             dc->PopLayer();
         }
     }

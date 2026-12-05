@@ -141,6 +141,8 @@ A few small things you asked for came along too.
 - **Keyboard layout in the control center:** with two or more layouts installed, a button shows the active one (ENG,
   ITA...); click to switch, right-click for the list (#42, idea from PR #44 by @CJKaufman).
 - **Notifications and calendar** grow out of the dock glass, like the control center.
+- **Light and dark theme:** the control center and the launcher follow the dock glass (light text on a dark dock even
+  with the light theme), and switching the theme fades smoothly instead of flashing.
 - **Switching virtual desktops** with Ctrl+Win+Left/Right fades smoothly.
 - Win + mouse (scroll or click) no longer opens the launcher (PR #43), the dock icons stay still while a panel is
   open (PR #47), and Downloads and the Recycle Bin can be hidden from the dock (PR #38, #27), all by @CJKaufman.

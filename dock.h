@@ -1443,6 +1443,23 @@ private:
         return scuro;
     }
 
+    // Vetro del dock scuro: dal tema col colore automatico, altrimenti da quanto e' chiaro il colore scelto. I pannelli e
+    // il launcher nati dal dock ci disegnano sopra: le loro scritte devono seguire il vetro, non il tema (col colore
+    // scelto scuro, #2C2C2E, e il tema chiaro, scritte e riquadri scuri su vetro scuro: segnalato dall'utente)
+    bool vetroScuro() const { return coloreAuto ? temaScuro() : fondoScuro; }
+    // 0 chiaro .. 1 scuro, sfumato in 0,35 s quando cambia (cambio di tema dal centro o dalle Impostazioni: prima un
+    // taglio netto). Basato sull'orologio: chiamarlo piu' volte nello stesso fotogramma non lo fa avanzare di piu'
+    double kVetro = -1, tKVetro = 0;
+    double kScuroVetro() {
+        const double obj = vetroScuro() ? 1.0 : 0.0, t = adesso();
+        if (kVetro < 0) { kVetro = obj; tKVetro = t; return obj; }
+        const double passo = std::clamp(t - tKVetro, 0.0, 0.1) / 0.35;
+        tKVetro = t;
+        kVetro = std::abs(obj - kVetro) <= passo ? obj : kVetro + (obj > kVetro ? passo : -passo);
+        return kVetro;
+    }
+    bool vetroInTransizione() { return kScuroVetro() != (vetroScuro() ? 1.0 : 0.0); }
+
     HWND creaSfondoDock(HINSTANCE inst) {
         HWND h = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TRANSPARENT,
                                  L"FluidWin.DockVetro", L"", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, inst, nullptr);
@@ -2670,8 +2687,9 @@ private:
     }
     void render(double t) {
         // chiaro o scuro: dal tema, o da quanto e' chiaro il colore scelto per il dock (puntini, separatori, testi)
-        const bool scuro = coloreAuto ? temaScuro() : fondoScuro;
-        bool movimento = false;
+        // (cambio di tema: il vetro sfuma, i testi passano a meta' strada)
+        const bool scuro = kScuroVetro() > 0.5;
+        bool movimento = vetroInTransizione();
 
         // comparsa e scomparsa delle icone
         for (auto& v : voci) {
@@ -4044,7 +4062,12 @@ private:
             return;
         }
         if (h == vetro && vetroComposto) {
-            const auto tinta = !coloreAuto ? coloreFondo : temaScuro() ? D2D1::ColorF(.12f,.12f,.14f) : D2D1::ColorF(1,1,1);
+            // (automatico: dal bianco al grigio scuro con il tema, sfumando al cambio; vedi kScuroVetro)
+            D2D1_COLOR_F tinta = coloreFondo;
+            if (coloreAuto) {
+                const double k = kScuroVetro(); const float s = (float)(k * k * (3 - 2 * k));
+                tinta = D2D1::ColorF(1 - .88f * s, 1 - .88f * s, 1 - .86f * s);
+            }
             sfondoDock.impostaSaturazione(saturazione / 100.0f);
 
             RECT dLoc = IsRectEmpty(&baseVetroCentro) ? pieno : baseVetroCentro;

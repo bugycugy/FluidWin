@@ -824,7 +824,9 @@ inline auto Motore::renderLauncher() -> bool {
     if (sc != lScroll) { lScroll = sc; anim = true; }
     raccogliIcone();   // (quelle che arrivano dal thread rimettono lDirty)
 
-    const bool scuro = temaScuro();
+    // (nato dal dock: chiaro o scuro come il vetro del dock, vedi vetroScuro; altrimenti come il tema e il suo vetro)
+    const bool scuro = launcherDalDock ? kScuroVetro() > 0.5 : temaScuro();
+    if (launcherDalDock && vetroInTransizione()) anim = true;
     const D2D1_COLOR_F ink = scuro ? D2D1::ColorF(1, 1, 1, 0.92f) : D2D1::ColorF(0.08f, 0.08f, 0.1f, 0.88f);
     dc->SetTarget(bersaglioL);
     dc->BeginDraw();
