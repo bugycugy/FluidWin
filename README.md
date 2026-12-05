@@ -16,11 +16,8 @@ exactly to how it was.
 
 ## What's next
 
-- **1.5.0 will bring no new features.** It will be entirely about going very deep into FluidWin to fix as many bugs
-  as possible, to make it as light and fast as possible on every kind of PC, including less powerful ones, and to make
-  it rock-solid and efficient.
 - **1.6.0 will bring in the pull requests that @CJKaufman has sent**, such as the games launcher, the widgets tab and
-  the clipboard flyout, once 1.5.0 has made the ground solid.
+  the clipboard flyout, now that 1.5.0 has made the ground solid.
 
 ## What it does
 
@@ -130,6 +127,29 @@ language (eight of them), the shape of the corners, how the dock glass looks, an
 </p>
 
 ...and a lot more.
+
+## What's new in 1.5.0
+
+A release about going deep: three full code reviews, a whole morning of stress tests, and the bugs they found fixed.
+A few small things you asked for came along too.
+
+- **Lighter on video memory:** dragged windows now fade into a clean tile in the window's own color, with the FluidWin
+  logo engraved in the middle, and fade back when you let go. The old live preview used a Windows capture feature
+  that keeps a window-sized piece of video memory for every drag until the app closes. You can turn it back on in
+  Settings > Animations > **Live windows**.
+- **Notch size:** small, normal or large, in Settings > Notch & notifications (#48).
+- **Keyboard layout in the control center:** with two or more layouts installed, a button shows the active one (ENG,
+  ITA...); click to switch, right-click for the list (#42, idea from PR #44 by @CJKaufman).
+- **Notifications and calendar** grow out of the dock glass, like the control center.
+- **Switching virtual desktops** with Ctrl+Win+Left/Right fades smoothly.
+- Win + mouse (scroll or click) no longer opens the launcher (PR #43), the dock icons stay still while a panel is
+  open (PR #47), and Downloads and the Recycle Bin can be hidden from the dock (PR #38, #27), all by @CJKaufman.
+- **Fixes:** apps opened from the dock start in their own folder (#39), Rename in the right-click menu renames the
+  item you clicked, clicking the dock date closes the panel again, the notch shelf keeps files while you drag them
+  out, the right-click menu and the Win shortcuts work right after locking the PC with Win+L, and FluidWin's safety
+  process restarts itself if something closes it.
+- **Faster and quieter:** pinned apps load in the background, FluidWin wakes up less often when idle, and it keeps
+  less video memory at rest.
 
 ## What's new in 1.4.0
 

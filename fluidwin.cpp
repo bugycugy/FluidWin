@@ -2429,9 +2429,27 @@ static void passo(double t);
 static void cambioDesktop(UINT vk) {
     for (auto& f : gFotoDesktop) f.foto.libera();
     gFotoDesktop.clear(); gDesktopT0 = -1;
-    if (!gPausa && gGenioOk && gMovimento && !schermoInteroAttivo()) {
+    // La foto dello schermo aspetta DWM sul thread principale (fino a 624 ms sul portatile dell'utente, vedi suCreata) e
+    // la freccia resta trattenuta finche' non e' finita: con una foto lenta si smette (niente foto degli altri schermi,
+    // la freccia parte subito) e per 10 s il cambio di desktop va senza dissolvenza (release audit 1.5.0, R1)
+    static double fotoSospeseFino = 0;
+    if (!gPausa && gGenioOk && gMovimento && !schermoInteroAttivo() && ora() >= fotoSospeseFino) {
         std::vector<RECT> schermi; EnumDisplayMonitors(nullptr, nullptr, monitorPerFoto, (LPARAM)&schermi);
-        for (const RECT& r : schermi) { FotoDesktop f; f.rc = r; if (fotoSchermo(r, f.foto)) gFotoDesktop.push_back(f); }
+        for (const RECT& r : schermi) {
+            const double t0 = ora();
+            FotoDesktop f; f.rc = r;
+            if (fotoSchermo(r, f.foto)) gFotoDesktop.push_back(f);
+#ifdef FLUIDWIN_PROVE
+            { wchar_t p[8] = L""; if (GetEnvironmentVariableW(L"FLUIDWIN_PROVA_FOTO_LENTA", p, 8)) Sleep(150); }   // (solo build di debug)
+#endif
+            if (const double d = ora() - t0; d > 0.100) {
+                fotoSospeseFino = ora() + 10.0;
+                logf("cambio di desktop: foto dello schermo lenta (%.0f ms), dissolvenza sospesa per 10 s", d * 1000);
+                for (auto& x : gFotoDesktop) x.foto.libera();
+                gFotoDesktop.clear();
+                break;
+            }
+        }
     }
     // la foto va a schermo prima che Windows cambi desktop (come in preparaCopia): prima la freccia partiva subito e la
     // foto arrivava al fotogramma dopo, e con la superficie del genio ridotta a riposo (ResizeBuffers grande quanto lo
@@ -3894,6 +3912,20 @@ static DWORD gThreadTasti = 0;
 // launcher (PR #43 di CJKaufman). gWinConMouse: rilascio mascherato, cosi' non si apre neanche lo Start
 static std::atomic<bool> gWinGiu{false}, gWinConAltro{false}, gWinConMouse{false};
 static bool gWinMaschera = false, gAltMaschera = false, gF4Preso = false;
+// Win davvero giu' per Windows (il gancio lascia sempre passare la pressione di Win, quindi lo stato di Windows c'e').
+// gWinGiu torna falso solo quando il gancio vede il rilascio; con Win+L, o Ctrl+Alt+Canc, il rilascio avviene sul
+// desktop protetto, dove i ganci di basso livello non vedono niente, e gWinGiu restava vero: niente menu destro di
+// FluidWin, niente doppio clic animato, Tab da solo apriva la ricerca, il gancio non si rimetteva piu' (release audit
+// 1.5.0, R2). Si controlla con lo stato di Windows
+static bool winVero() { return ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) != 0; }
+static bool winTenuto() { return gWinGiu.load(std::memory_order_relaxed) && winVero(); }   // (dal gancio del mouse)
+static const UINT WM_WIN_RIMASTO = WM_APP + 72;
+// (thread del gancio di tastiera) Win risultava giu' ma per Windows non lo e': rilascio non visto, stato azzerato
+static void controllaWinRimasto() {
+    if (!gWinGiu || winVero()) return;
+    gWinGiu = false; gWinConAltro = false; gWinConMouse = false; gWinMaschera = false;
+    PostMessageW(gMessaggi, WM_WIN_RIMASTO, 0, 0);
+}
 static const ULONG_PTR FIRMA_PROVA_TASTI = 0x464C5054;   // "FLPT": tasti delle prove automatiche (solo con --log)
 static DWORD gFrecciaPresa = 0;   // Win+Su/Giu trattenuto: ripetizioni e rilascio di quella freccia restano qui
 static const UINT WM_VOLUME = WM_APP + 6, WM_PANORAMICA = WM_APP + 7, WM_RICERCA = WM_APP + 8, WM_IMPOSTAZIONI = WM_APP + 9, WM_PANNELLO = WM_APP + 10, WM_CHIUDI_FG = WM_APP + 11;
@@ -3933,7 +3965,7 @@ static const UINT WM_SINISTRO = WM_APP + 40;
 static const UINT WM_ZOOM_TASTO = WM_APP + 41;   // Win+Su/Giu trattenuto (wParam comando, lParam finestra)
 static UINT_PTR gTimerTr = 0;   // (thread del gancio) scadenza dei trattenuti
 static LRESULT CALLBACK suMouse(int code, WPARAM w, LPARAM l) {
-    if (code == HC_ACTION && gWinGiu.load(std::memory_order_relaxed) &&
+    if (code == HC_ACTION && winTenuto() &&
         (w == WM_LBUTTONDOWN || w == WM_RBUTTONDOWN || w == WM_MBUTTONDOWN || w == WM_XBUTTONDOWN || w == WM_MOUSEWHEEL || w == WM_MOUSEHWHEEL)) {
         gWinConAltro.store(true, std::memory_order_relaxed);
         gWinConMouse.store(true, std::memory_order_relaxed);
@@ -3975,7 +4007,7 @@ static LRESULT CALLBACK suMouse(int code, WPARAM w, LPARAM l) {
             // seconda pressione di un doppio clic: solo se sotto c'e' ancora la finestra del primo clic (non un'altra,
             // magari elevata, portata davanti nel frattempo: R20261114-022427-S6). Da qui aspetta la copertura
             // (non con Win tenuto: Win + doppio clic e' di chi usa Win + mouse, PR #43)
-            const bool doppio = vivo && giu && !gWinGiu.load(std::memory_order_relaxed) && ora < gTrFino && PtInRect(&gTrFascia, m->pt) &&
+            const bool doppio = vivo && giu && !winTenuto() && ora < gTrFino && PtInRect(&gTrFascia, m->pt) &&
                                 std::abs(m->pt.x - gTrPunto.x) <= GetSystemMetrics(SM_CXDOUBLECLK) && std::abs(m->pt.y - gTrPunto.y) <= GetSystemMetrics(SM_CYDOUBLECLK) &&
                                 GetAncestor(WindowFromPoint(m->pt), GA_ROOT) == gTrDoppioH;
             if (doppio) { gTrAttesa = gTrDoppioH; gTrFino = 0; }
@@ -4014,7 +4046,7 @@ static LRESULT CALLBACK suMouse(int code, WPARAM w, LPARAM l) {
             if (w == WM_RBUTTONDOWN) {
                 const bool vista = destro::vistaShell(m->pt);
                 // (Win tenuto: Win + destro trascinato ridimensiona con Windhawk/AltDrag, il menu resta a Windows, PR #43)
-                gDestroPreso = gMenuDestro && uiViva() && !gWinGiu.load(std::memory_order_relaxed) && !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && vista;
+                gDestroPreso = gMenuDestro && uiViva() && !winTenuto() && !(GetAsyncKeyState(VK_SHIFT) & 0x8000) && vista;
                 // (per il registro: perche' si' o perche' no, detto al thread principale)
                 if (gLog) PostMessageW(gMessaggi, WM_APP + 14, (gMenuDestro ? 1 : 0) | (uiViva() ? 2 : 0) | (vista ? 4 : 0), MAKELPARAM((short)m->pt.x, (short)m->pt.y));
                 if (gDestroPreso) return 1;
@@ -4120,6 +4152,7 @@ static LRESULT CALLBACK suTasto(int code, WPARAM w, LPARAM l) {
         const bool win = k->vkCode == VK_LWIN || k->vkCode == VK_RWIN;
         const bool giu = w == WM_KEYDOWN || w == WM_SYSKEYDOWN;
         const bool viva = uiViva();
+        if (!win) controllaWinRimasto();   // (rilascio di Win non visto: vedi winVero)
         // (i tasti mandati da programmi non si toccano: anche quelli che FluidWin rimanda. Solo con --log le prove
         // automatiche di sviluppo\prove possono mandarne di "veri", con la firma FIRMA_PROVA_TASTI)
         if (!(k->flags & LLKHF_INJECTED) || (gLog && k->dwExtraInfo == FIRMA_PROVA_TASTI)) {
@@ -4270,6 +4303,7 @@ static DWORD WINAPI threadTasti(LPVOID) {
     while (GetMessageW(&m, nullptr, 0, 0) > 0) {
         // (anche Win+freccia trattenuto: rimettendo l'hook in mezzo, il rilascio della freccia andava a Windows,
         // gFrecciaPresa restava e la prossima pressione di quella freccia veniva inghiottita. Audit 1.5.0 B-11)
+        if (m.message == WM_TIMER) controllaWinRimasto();   // (senza, con un rilascio di Win non visto non si rimetteva piu')
         if (m.message == WM_TIMER && !gWinGiu && !gAltMaschera && !gF4Preso && !gWinMaschera && !gFrecciaPresa) {
             if (gHookTasti) UnhookWindowsHookEx(gHookTasti);
             gHookTasti = SetWindowsHookExW(WH_KEYBOARD_LL, suTasto, GetModuleHandleW(nullptr), 0);
@@ -4617,6 +4651,11 @@ static LRESULT CALLBACK procMessaggi(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
 #endif
+#ifdef FLUIDWIN_PROVE
+        // (solo build di debug: rilascio di Win non visto, come dopo Win+L)
+        case WM_APP + 73: gWinGiu = true; logf("prova: Win segnato giu' senza esserlo"); return 0;
+#endif
+        case WM_WIN_RIMASTO: logf("gancio: Win risultava tenuto ma per Windows non lo e' (rilascio non visto, per esempio dopo Win+L): stato azzerato"); return 0;
         case WM_APP + 15: logf("gancio del mouse: %s (errore %lu)", w ? "messo" : "NON messo", (unsigned long)l); return 0;
         case WM_TASTO_DESTRO: {
             // un menu e' gia' aperto (questo clic arriva dal suo ciclo dei messaggi): si chiude, e il clic si rimanda a
